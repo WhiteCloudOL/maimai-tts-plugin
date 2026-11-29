@@ -1,5 +1,18 @@
 # 更新日志
 
+## 2.2.7
+
+### 主要功能
+
+- 语音回复：新增「改用回复模型生成语音正文」开关，由 Replyer 按人设生成正文并合成语音，支持整条发送或沿用 MaiBot 分段设置。([#13](https://github.com/WhiteCloudOL/maimai-tts-plugin/pull/13))
+- 兼容性更新：每日检查 MaiBot 与插件 SDK 的兼容上限，候选版本通过兼容测试后自动发布补丁版本。
+
+### 细节
+
+- 动态语调：按本轮使用的实际音色提供提示、校验和纠错，语调提示只在符合条件的语音回复中注入。([#13](https://github.com/WhiteCloudOL/maimai-tts-plugin/pull/13))
+- 语音投递：显式语音和概率语音分别应用各自的保留文字和引用设置，共用缓存音频时按本轮回复投递。([#13](https://github.com/WhiteCloudOL/maimai-tts-plugin/pull/13))
+- 使用文档：更新 TTS 处理流程图，补充关闭 MaiBot 被动式 Replyer 的说明。
+
 ## 2.2.6
 
 ### 主要功能
