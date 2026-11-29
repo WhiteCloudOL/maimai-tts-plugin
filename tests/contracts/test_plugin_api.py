@@ -196,6 +196,27 @@ async def test_analysis_result_can_be_used_in_advanced_without_second_llm_call(s
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "prefix", "status", "mode"),
+    [("openai", "[mmtts:happy]", "existing", "manual"), ("gpt_sovits", "", "unsupported", "off")],
+)
+async def test_analyze_returns_control_without_synthesis_or_llm_when_analysis_is_unneeded(
+    serve, service, kind, prefix, status, mode,
+):
+    api, calls, bot = await setup_api(serve, service, kind)
+    try:
+        result = await api.call("analyze", text=prefix + TEXT)
+        assert result["ok"], result
+        data = result["data"]
+        assert data["control_status"] == status and data["control"] == {"mode": mode}
+        assert data["text"] == prefix + TEXT and data["spoken_text"] == data["display_text"] == TEXT
+        assert data["llm_used"] is False and "audio" not in data and not calls
+        bot.ctx.call_capability.assert_not_awaited()
+    finally:
+        await api.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("strip", [False, True])
 async def test_breeze_analysis_roundtrips_spoken_anchors_through_public_api(serve, service, strip):
     api, calls, bot = await setup_api(serve, service, "breeze")

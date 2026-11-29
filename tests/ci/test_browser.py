@@ -147,6 +147,22 @@ def test_settings_and_preview(width, height):
         expect(voice).to_have_value("coral")
 
         press(frame.locator('[data-tab="features"]'))
+        replyer = frame.get_by_role("checkbox", name="改用回复模型生成语音正文")
+        splitter = frame.get_by_role("checkbox", name="语音回复不拆分分段")
+        expect(replyer).not_to_be_checked()
+        expect(splitter).to_have_count(0)
+        press(replyer)
+        expect(splitter).to_be_checked()
+        press(splitter)
+        press(frame.locator("#save"))
+        page.wait_for_function(
+            "fixture.config.feature.tool_use_replyer && fixture.config.feature.tool_replyer_disable_splitter === false"
+        )
+        press(replyer)
+        expect(splitter).to_have_count(0)
+        press(replyer)
+        expect(splitter).not_to_be_checked()
+
         switch = frame.get_by_role("checkbox", name="启用 LLM 语调自适应")
         press(switch)
         dialog = frame.get_by_role("dialog")
