@@ -27,6 +27,7 @@ from src.maisaka.builtin_tool import reply
 from src.maisaka.builtin_tool.context import BuiltinToolRuntimeContext
 from src.maisaka.chat_loop_service import register_maisaka_hook_specs
 from src.plugin_runtime import integration
+from src.plugin_runtime.capabilities.components import RuntimeComponentCapabilityMixin
 from src.plugin_runtime.capabilities.core import RuntimeCoreCapabilityMixin
 from src.plugin_runtime.host.hook_spec_registry import HookSpecRegistry
 from src.plugin_runtime.host.supervisor import PluginRunnerSupervisor
@@ -53,6 +54,14 @@ async def invoke_api(supervisor: PluginRunnerSupervisor, name: str, **kwargs: An
     response = await supervisor.invoke_api(PLUGIN, name, kwargs)
     assert not response.error and response.payload.get("success"), response.payload
     return response.payload["result"]
+
+
+def register_command_capabilities(supervisor: PluginRunnerSupervisor) -> RuntimeComponentCapabilityMixin:
+    runtime = RuntimeComponentCapabilityMixin()
+    runtime.supervisors = [supervisor]
+    supervisor.capability_service.register_capability("component.enable", runtime._cap_component_enable)
+    supervisor.capability_service.register_capability("component.disable", runtime._cap_component_disable)
+    return runtime
 
 
 async def configure(supervisor: PluginRunnerSupervisor, endpoint: str, probability: float) -> Dict[str, Any]:
@@ -289,6 +298,7 @@ async def test_archive_lifecycle_and_reply_delivery(tmp_path, monkeypatch):
     register_maisaka_hook_specs(hooks)
     register_send_service_hook_specs(hooks)
     supervisor = PluginRunnerSupervisor(plugin_dirs=[package.parent], hook_spec_registry=hooks)
+    register_command_capabilities(supervisor)
     monkeypatch.setattr(integration, "get_plugin_runtime_manager", lambda: SimpleNamespace(supervisors=[supervisor]))
     try:
         await asyncio.wait_for(supervisor.start(), timeout=90)
@@ -362,6 +372,7 @@ async def reply_runtime(tmp_path, monkeypatch):
     register_maisaka_hook_specs(hook_registry)
     register_send_service_hook_specs(hook_registry)
     supervisor = PluginRunnerSupervisor(plugin_dirs=[package.parent], hook_spec_registry=hook_registry)
+    register_command_capabilities(supervisor)
     monkeypatch.setattr(integration, "get_plugin_runtime_manager", lambda: SimpleNamespace(supervisors=[supervisor]))
 
     try:
@@ -494,3 +505,64 @@ async def test_overlapping_replies_keep_their_own_delivery_policy(reply_runtime,
     retained, voice = [call.args[0].raw_message.components for call in sender.await_args_list[1:]]
     assert len(retained) == len(voice) == 1
     assert_reply([*retained, *voice], audio=audio)
+
+
+@pytest.mark.asyncio
+async def test_chat_command_switch_controls_host_matching_across_reload(reply_runtime):
+    supervisor, _, _, _, _ = reply_runtime
+    registry = supervisor.component_registry
+    cases = {
+        "/mmtts 你好": "mmtts",
+        "@麦麦 /tts 你好": "mmtts",
+        "/语音 你好": "mmtts",
+        "/mmtts model list": "mmtts_model",
+    }
+
+    def assert_matches(enabled):
+        for message, name in cases.items():
+            match = registry.find_command_by_text(message)
+            if enabled:
+                assert match is not None and match[0].full_name == f"{PLUGIN}.{name}"
+            else:
+                assert match is None, message
+        assert registry.get_component(f"{PLUGIN}.mmtts_speak").enabled
+
+    original = (await invoke_api(supervisor, "studio_state"))["config"]
+    assert original["feature"]["chat_commands_enabled"] is True
+    assert_matches(True)
+
+    original["feature"]["chat_commands_enabled"] = False
+    runtime = register_command_capabilities(supervisor)
+    disabled = []
+
+    async def reject_second_toggle(plugin_id, capability, args):
+        if disabled:
+            return {"success": False, "error": "test command update rejected"}
+        disabled.append(args["name"])
+        return await runtime._cap_component_disable(plugin_id, capability, args)
+
+    supervisor.capability_service.register_capability("component.disable", reject_second_toggle)
+    failed = await supervisor.invoke_api(
+        PLUGIN,
+        "studio_save",
+        {"payload": json.dumps(original), "revision": original["revision"]},
+    )
+    assert failed.error or not failed.payload.get("success")
+    assert len(disabled) == 1
+    state = (await invoke_api(supervisor, "studio_state"))["config"]
+    assert state["feature"]["chat_commands_enabled"] and state["revision"] == original["revision"]
+    assert_matches(True)
+
+    register_command_capabilities(supervisor)
+    saved = await invoke_api(supervisor, "studio_save", payload=json.dumps(original), revision=original["revision"])
+    assert not saved["feature"]["chat_commands_enabled"]
+    assert_matches(False)
+    assert await supervisor.reload_plugin(PLUGIN)
+    config = (await invoke_api(supervisor, "studio_state"))["config"]
+    assert not config["feature"]["chat_commands_enabled"]
+    assert_matches(False)
+
+    config["feature"]["chat_commands_enabled"] = True
+    saved = await invoke_api(supervisor, "studio_save", payload=json.dumps(config), revision=config["revision"])
+    assert saved["feature"]["chat_commands_enabled"]
+    assert_matches(True)

@@ -50,7 +50,9 @@
     "send.hybrid",
     "send.text",
     "llm.generate",
-    "llm.get_available_models"
+    "llm.get_available_models",
+    "component.enable",
+    "component.disable"
   ],
   "i18n": {
     "default_locale": "zh-CN",

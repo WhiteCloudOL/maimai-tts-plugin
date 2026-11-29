@@ -1,7 +1,8 @@
 """麦麦TTS语音：框架生命周期与工作台 API 的薄适配。"""
 
 from maibot_sdk import API, MaiBotPlugin
-from typing import Any, Dict, Optional, Set, Tuple
+from maibot_sdk.types import ComponentType
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import json
 
@@ -65,6 +66,43 @@ class TTSPlugin(PluginAPIMixin, IntonationMixin, ProbabilityMixin, MessagingMixi
             raise TTSError("工作台尚未加载")
         return self._studio
 
+    def get_components(self) -> List[Dict[str, Any]]:
+        components = super().get_components()
+        # 命令在加载工作台配置后启用，关闭状态可跨重载保持。
+        for component in components:
+            if component["type"] == ComponentType.COMMAND.value:
+                component["metadata"]["enabled"] = False
+        return components
+
+    async def _sync_chat_commands(self, enabled: bool) -> None:
+        component = self.ctx.component
+        toggle = component.enable_component if enabled else component.disable_component
+        rollback = component.disable_component if enabled else component.enable_component
+        command_type = ComponentType.COMMAND.value
+        names = [
+            f"{self.ctx.plugin_id}.{entry['name']}"
+            for entry in self.get_components()
+            if entry["type"] == command_type
+        ]
+        updated: List[str] = []
+        try:
+            for name in names:
+                result = await toggle(name, command_type)
+                if not isinstance(result, dict) or result.get("success") is not True:
+                    raise TTSError(f"宿主未确认命令 {name} 的启停更新")
+                updated.append(name)
+        except Exception as exc:
+            for name in reversed(updated):
+                try:
+                    result = await rollback(name, command_type)
+                    if not isinstance(result, dict) or result.get("success") is not True:
+                        self.service.log.error("恢复命令监听状态失败", command=name)
+                except Exception as rollback_error:
+                    self.service.log.unexpected("恢复命令监听状态失败", rollback_error, command=name)
+            self.service.log.unexpected("同步聊天命令监听失败", exc, enabled=enabled)
+            raise TTSError("无法更新插件聊天命令的监听状态，请重试") from None
+        self.service.log.info("插件聊天命令监听已更新", enabled=enabled, commands=len(updated))
+
     async def on_load(self) -> None:
         self._store = ConfigStore(self.ctx.paths.data_dir)
         await self.store.load()
@@ -73,6 +111,8 @@ class TTSPlugin(PluginAPIMixin, IntonationMixin, ProbabilityMixin, MessagingMixi
         self._studio = Studio(self.store, self.service)
         self._public_api = PluginAPIService(self.store, self.service, self.ctx, self._send_tts_message,
                                             lambda: self.config.plugin.enabled)
+        if self.store.features.chat_commands_enabled:
+            await self._sync_chat_commands(True)
         self._log_configuration("插件已加载")
 
     async def on_unload(self) -> None:
@@ -107,6 +147,7 @@ class TTSPlugin(PluginAPIMixin, IntonationMixin, ProbabilityMixin, MessagingMixi
             voice=primary.voice if primary else "",
             revision=config.revision,
             backups=len(config.fallbacks),
+            chat_commands=config.feature.chat_commands_enabled,
             command=config.feature.command_enabled,
             tool=config.feature.tool_enabled,
             tool_use_replyer=config.feature.tool_use_replyer,
@@ -172,7 +213,7 @@ class TTSPlugin(PluginAPIMixin, IntonationMixin, ProbabilityMixin, MessagingMixi
             raise TTSError("配置不是有效 JSON") from None
         if not isinstance(data, dict):
             raise TTSError("配置必须是对象")
-        result = await self.store.save(data, revision)
+        result = await self.store.save(data, revision, sync_chat_commands=self._sync_chat_commands)
         await self.public_api.settings_changed()
         self._invalidate_probability_decisions()
         self._log_configuration("工作台全部设置已保存")

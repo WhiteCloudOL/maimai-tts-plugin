@@ -3,7 +3,7 @@
 from copy import deepcopy
 from pathlib import Path
 from pydantic import ValidationError
-from typing import Any, Dict, Iterable, Optional
+from typing import Any, Awaitable, Callable, Dict, Iterable, Optional
 
 import asyncio
 import json
@@ -50,13 +50,16 @@ class ConfigStore:
                 return profile.model_copy(deep=True)
         raise TTSError("服务商不存在，请刷新页面")
 
-    async def save(self, payload: Dict[str, Any], revision: int) -> Dict[str, Any]:
+    async def save(
+        self, payload: Dict[str, Any], revision: int, *,
+        sync_chat_commands: Optional[Callable[[bool], Awaitable[None]]] = None,
+    ) -> Dict[str, Any]:
         async with self._lock:
             if revision != self._config.revision:
                 raise TTSError("配置已在其他页面更新，请刷新后重试")
             updated = self.prepare_config(payload)
             updated.revision = revision + 1
-            await self._commit(updated)
+            await self._commit(updated, sync_chat_commands=sync_chat_commands)
             return self.snapshot()
 
     def prepare_profile(self, payload: Dict[str, Any]) -> Profile:
@@ -152,16 +155,31 @@ class ConfigStore:
             await self._commit(updated)
             return self.snapshot()
 
-    async def _commit(self, config: StudioConfig) -> None:
-        # 线程写入不能被取消；等待原子替换落定后再释放锁，保持内存和磁盘同一版本。
-        write = asyncio.create_task(asyncio.to_thread(self._write, config))
-        try:
-            await asyncio.shield(write)
-        except asyncio.CancelledError:
-            await write
+    async def _commit(
+        self, config: StudioConfig, *,
+        sync_chat_commands: Optional[Callable[[bool], Awaitable[None]]] = None,
+    ) -> None:
+        async def apply() -> None:
+            previous = self._config.feature.chat_commands_enabled
+            enabled = config.feature.chat_commands_enabled
+            sync = sync_chat_commands if enabled != previous else None
+            if sync is not None:
+                await sync(enabled)
+            try:
+                await asyncio.to_thread(self._write, config)
+            except Exception:
+                if sync is not None:
+                    await sync(previous)
+                raise
             self._config = config
+
+        # 运行时切换与原子写入完成后再释放锁，保持监听状态和保存的配置一致。
+        commit = asyncio.create_task(apply())
+        try:
+            await asyncio.shield(commit)
+        except asyncio.CancelledError:
+            await commit
             raise
-        self._config = config
 
     def redact(self, message: str, private_values: Iterable[str] = ()) -> str:
         return self.redact_text(message, private_values, include_private=True)[:1500]
