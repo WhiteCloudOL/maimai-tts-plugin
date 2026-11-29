@@ -5049,8 +5049,7 @@
             ["zh", "中文"], ["en", "English"], ["ja", "日本語"],
           ], "工具说明与语调提示使用此语言。")}</div>`);
         const tools = card("命令与语音工具", "分别控制手动朗读和麦麦自主调用。", `
-          ${toggleField("feature.chat_commands_enabled", "监听插件聊天命令", f.chat_commands_enabled ?? true, "关闭后停止监听本插件的所有命令，包括 /mmtts、/tts、/语音 和 /mmtts model。保存后生效。")}
-          ${f.chat_commands_enabled !== false ? toggleField("feature.command_enabled", "启用 /mmtts 语音命令", f.command_enabled, "通过 /mmtts、/tts 或 /语音 朗读正文，可在命令前提及麦麦。") : ""}
+          ${toggleField("feature.command_enabled", "启用插件聊天命令", f.command_enabled ?? true, "统一控制 /mmtts、/tts、/语音 和 /mmtts model。关闭并保存后，MaiBot 停止匹配本插件的命令。")}
           ${toggleField("feature.tool_enabled", "启用 LLM 语音工具", f.tool_enabled, "让麦麦在合适的时候调用语音工具。")}
           ${toggleField("feature.tool_use_replyer", "改用回复模型生成语音正文", f.tool_use_replyer ?? false, "开启后改由回复模型按人设生成语音正文，语气更自然；关闭时由规划器直接生成。")}
           ${f.tool_use_replyer ? `${toggleField("feature.tool_replyer_disable_splitter", "语音回复不拆分分段", f.tool_replyer_disable_splitter ?? true, "将整段回复合为一条语音发送。关闭后沿用 MaiBot 分段设置，含 Breeze 局部控制的正文保持整段。")}
@@ -6375,7 +6374,7 @@
             p.options.sample_rate = 44100;
         }
         dirty();
-        if (["feature.delivery_format", "feature.tool_use_replyer", "feature.chat_commands_enabled"].includes(key)) {
+        if (key === "feature.delivery_format" || key === "feature.tool_use_replyer") {
           render();
           return;
         }

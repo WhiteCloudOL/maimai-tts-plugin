@@ -720,7 +720,6 @@ class Features(Model):
     delivery_format: Literal["silk", "source"] = "silk"
     silk_integer_seconds: bool = True
     strip_stage_directions: bool = False
-    chat_commands_enabled: bool = True
     command_enabled: bool = True
     tool_enabled: bool = True
     tool_use_replyer: bool = False
@@ -745,11 +744,13 @@ class Features(Model):
 
     @model_validator(mode="before")
     @classmethod
-    def read_saved_retry_settings(cls, value: Any, info: ValidationInfo) -> Any:
-        """读取已保存的共用重试设置；编辑值使用当前范围校验。"""
+    def read_saved_features(cls, value: Any, info: ValidationInfo) -> Any:
+        """读取已保存的功能设置；工作台编辑值按当前字段校验。"""
         if not isinstance(value, dict) or not info.context or not info.context.get("load_saved_config"):
             return value
         data = dict(value)
+        if data.pop("chat_commands_enabled", True) is False:
+            data["command_enabled"] = False
         data.pop("format_correction_retries", None)
         retries = data.get("probability_tone_retries")
         if isinstance(retries, int) and 5 < retries <= 10:

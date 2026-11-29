@@ -111,7 +111,7 @@ class TTSPlugin(PluginAPIMixin, IntonationMixin, ProbabilityMixin, MessagingMixi
         self._studio = Studio(self.store, self.service)
         self._public_api = PluginAPIService(self.store, self.service, self.ctx, self._send_tts_message,
                                             lambda: self.config.plugin.enabled)
-        if self.store.features.chat_commands_enabled:
+        if self.store.features.command_enabled:
             await self._sync_chat_commands(True)
         self._log_configuration("插件已加载")
 
@@ -147,7 +147,6 @@ class TTSPlugin(PluginAPIMixin, IntonationMixin, ProbabilityMixin, MessagingMixi
             voice=primary.voice if primary else "",
             revision=config.revision,
             backups=len(config.fallbacks),
-            chat_commands=config.feature.chat_commands_enabled,
             command=config.feature.command_enabled,
             tool=config.feature.tool_enabled,
             tool_use_replyer=config.feature.tool_use_replyer,

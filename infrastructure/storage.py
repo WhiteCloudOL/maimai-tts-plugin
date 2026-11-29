@@ -160,8 +160,8 @@ class ConfigStore:
         sync_chat_commands: Optional[Callable[[bool], Awaitable[None]]] = None,
     ) -> None:
         async def apply() -> None:
-            previous = self._config.feature.chat_commands_enabled
-            enabled = config.feature.chat_commands_enabled
+            previous = self._config.feature.command_enabled
+            enabled = config.feature.command_enabled
             sync = sync_chat_commands if enabled != previous else None
             if sync is not None:
                 await sync(enabled)

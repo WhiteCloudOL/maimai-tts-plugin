@@ -147,18 +147,15 @@ def test_settings_and_preview(width, height):
         expect(voice).to_have_value("coral")
 
         press(frame.locator('[data-tab="features"]'))
-        commands = frame.get_by_role("checkbox", name="监听插件聊天命令")
-        speech_command = frame.get_by_role("checkbox", name="启用 /mmtts 语音命令")
+        commands = frame.get_by_role("checkbox", name="启用插件聊天命令")
+        expect(commands).to_have_count(1)
         expect(commands).to_be_checked()
-        expect(speech_command).to_be_checked()
         press(commands)
-        expect(speech_command).to_have_count(0)
+        expect(commands).not_to_be_checked()
         press(frame.locator("#save"))
-        page.wait_for_function(
-            "fixture.config.feature.chat_commands_enabled === false && fixture.config.feature.command_enabled"
-        )
+        page.wait_for_function("fixture.config.feature.command_enabled === false")
         press(commands)
-        expect(speech_command).to_be_checked()
+        expect(commands).to_be_checked()
 
         replyer = frame.get_by_role("checkbox", name="改用回复模型生成语音正文")
         splitter = frame.get_by_role("checkbox", name="语音回复不拆分分段")

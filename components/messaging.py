@@ -43,7 +43,7 @@ class MessagingMixin:
         permission="operator",
     )
     async def handle_model_command(self, stream_id: str = "", **kwargs: Any) -> Tuple[bool, str, bool]:
-        if not self.features.chat_commands_enabled:
+        if not self.features.command_enabled:
             return False, "", False
         self.service.log.info("收到模型管理命令", stream_id=stream_id)
         if not self.config.plugin.enabled:
@@ -97,15 +97,12 @@ class MessagingMixin:
     async def handle_tts_command(self, stream_id: str = "", **kwargs: Any) -> Tuple[bool, str, bool]:
         """处理 ``/mmtts <文本>``、``/tts <文本>`` 与 ``/语音 <文本>``。"""
 
-        if not self.features.chat_commands_enabled:
+        if not self.features.command_enabled:
             return False, "", False
         self.service.log.info("收到语音命令", stream_id=stream_id)
         if not self.config.plugin.enabled:
             self.service.log.debug("跳过语音命令", reason="plugin_disabled", stream_id=stream_id)
             return await self._tts_command_failure(stream_id, "请先启用麦麦TTS语音插件")
-        if not self.features.command_enabled:
-            self.service.log.debug("跳过语音命令", reason="command_disabled", stream_id=stream_id)
-            return await self._tts_command_failure(stream_id, "请在语音工作台的“通用设置”中启用聊天命令")
         if not stream_id:
             self.service.log.error("语音命令缺少聊天流")
             return False, "命令上下文缺少聊天流 ID", True

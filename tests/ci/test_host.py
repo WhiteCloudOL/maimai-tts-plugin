@@ -528,10 +528,10 @@ async def test_chat_command_switch_controls_host_matching_across_reload(reply_ru
         assert registry.get_component(f"{PLUGIN}.mmtts_speak").enabled
 
     original = (await invoke_api(supervisor, "studio_state"))["config"]
-    assert original["feature"]["chat_commands_enabled"] is True
+    assert original["feature"]["command_enabled"] is True
     assert_matches(True)
 
-    original["feature"]["chat_commands_enabled"] = False
+    original["feature"]["command_enabled"] = False
     runtime = register_command_capabilities(supervisor)
     disabled = []
 
@@ -550,19 +550,19 @@ async def test_chat_command_switch_controls_host_matching_across_reload(reply_ru
     assert failed.error or not failed.payload.get("success")
     assert len(disabled) == 1
     state = (await invoke_api(supervisor, "studio_state"))["config"]
-    assert state["feature"]["chat_commands_enabled"] and state["revision"] == original["revision"]
+    assert state["feature"]["command_enabled"] and state["revision"] == original["revision"]
     assert_matches(True)
 
     register_command_capabilities(supervisor)
     saved = await invoke_api(supervisor, "studio_save", payload=json.dumps(original), revision=original["revision"])
-    assert not saved["feature"]["chat_commands_enabled"]
+    assert not saved["feature"]["command_enabled"]
     assert_matches(False)
     assert await supervisor.reload_plugin(PLUGIN)
     config = (await invoke_api(supervisor, "studio_state"))["config"]
-    assert not config["feature"]["chat_commands_enabled"]
+    assert not config["feature"]["command_enabled"]
     assert_matches(False)
 
-    config["feature"]["chat_commands_enabled"] = True
+    config["feature"]["command_enabled"] = True
     saved = await invoke_api(supervisor, "studio_save", payload=json.dumps(config), revision=config["revision"])
-    assert saved["feature"]["chat_commands_enabled"]
+    assert saved["feature"]["command_enabled"]
     assert_matches(True)
