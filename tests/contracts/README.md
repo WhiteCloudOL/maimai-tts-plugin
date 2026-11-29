@@ -15,6 +15,7 @@ uv run --isolated --no-project --python 3.12 --with-requirements requirements-te
 将 SDK 版本改为 `2.13.0` 可运行相同的最低兼容版本回归。
 GitHub Actions 对 Windows、Linux 和两个 SDK 端点版本执行同一命令。
 测试依赖只用于开发，不加入插件运行时依赖。
+实际 MaiBot Runner、浏览器与兼容性发布检查见 [持续集成说明](../ci/README.md)。
 
 ## 覆盖
 

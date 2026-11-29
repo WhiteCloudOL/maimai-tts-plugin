@@ -1,14 +1,53 @@
-name: Provider contracts
+name: Plugin CI
 
 on:
   push:
   pull_request:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+      proposal:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 jobs:
+  checks:
+    name: Package and code checks
+    runs-on: ubuntu-latest
+    outputs:
+      sdk: ${{ steps.matrix.outputs.sdk }}
+      hosts: ${{ steps.matrix.outputs.hosts }}
+      browser_host: ${{ steps.matrix.outputs.browser_host }}
+      browser_sdk: ${{ steps.matrix.outputs.browser_sdk }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: "0.13.7"
+          enable-cache: false
+      - id: matrix
+        name: Validate release files and resolve test versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPATIBILITY_PROPOSAL: ${{ inputs.proposal || '{}' }}
+        run: python .github/scripts/compatibility.py matrix
+      - name: Check Python code
+        run: >-
+          uvx ruff@0.13.3 check --select F,B006,B008
+          api components domain infrastructure providers services settings plugin.py tests/ci .github/scripts
+      - name: Test compatibility release decisions
+        run: uv run --isolated --no-project --python 3.12 --with pytest==9.2.0 pytest tests/ci/test_release.py -q -p no:cacheprovider
+
   providers:
+    needs: checks
     name: Providers / ${{ matrix.os }} / SDK ${{ matrix.sdk }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
@@ -16,17 +55,22 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        sdk: ["2.13.0", "2.23.0"]
+        sdk: ${{ fromJSON(needs.checks.outputs.sdk) }}
     env:
       PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           version: "0.13.7"
           enable-cache: false
+      - name: Prepare the tested release files
+        env:
+          COMPATIBILITY_PROPOSAL: ${{ inputs.proposal || '{}' }}
+        run: python .github/scripts/compatibility.py prepare
       - name: Run offline protocol contracts
         run: >-
           uv run --isolated --no-project --python 3.12
@@ -35,3 +79,86 @@ jobs:
           python -m pytest tests/contracts -q --tb=short
           -W error::ResourceWarning -p no:cacheprovider
           -o asyncio_default_fixture_loop_scope=function
+
+  host:
+    name: MaiBot / ${{ matrix.version }} / SDK ${{ matrix.sdk }}
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.checks.outputs.hosts) }}
+    env:
+      CI_SDK_VERSION: ${{ matrix.sdk }}
+      CI_MAIBOT_VERSION: ${{ matrix.version }}
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: Mai-with-u/MaiBot
+          ref: ${{ matrix.commit }}
+          path: maibot
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: "0.13.7"
+          enable-cache: false
+      - name: Build the source archive
+        env:
+          COMPATIBILITY_PROPOSAL: ${{ inputs.proposal || '{}' }}
+        run: |
+          python .github/scripts/compatibility.py prepare
+          git add -u
+          git archive --format=zip --output="$RUNNER_TEMP/maimai-tts-plugin.zip" "$(git write-tree)"
+      - name: Install host and plugin test dependencies
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/host-env"
+          uv pip install --python "$RUNNER_TEMP/host-env/bin/python" \
+            -r maibot/pyproject.toml -r requirements-test.txt "maibot-plugin-sdk==$CI_SDK_VERSION"
+          uv pip check --python "$RUNNER_TEMP/host-env/bin/python"
+      - name: Exercise the real host runner and reply pipeline
+        working-directory: maibot
+        run: |
+          export CI_PLUGIN_ARCHIVE="$RUNNER_TEMP/maimai-tts-plugin.zip"
+          PYTHONPATH="$PWD" "$RUNNER_TEMP/host-env/bin/python" -m pytest ../tests/ci/test_host.py \
+            -c pyproject.toml -q --tb=short -p no:cacheprovider -o asyncio_default_fixture_loop_scope=function
+
+  browser:
+    name: WebUI / desktop and mobile
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      CI_SDK_VERSION: ${{ needs.checks.outputs.browser_sdk }}
+      PLAYWRIGHT_VERSION: "1.59.0"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: Mai-with-u/MaiBot
+          ref: ${{ needs.checks.outputs.browser_host }}
+          path: maibot
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: "0.13.7"
+          enable-cache: false
+      - name: Install Chromium
+        run: uvx --python 3.12 "playwright==$PLAYWRIGHT_VERSION" install --with-deps chromium
+      - name: Exercise WebUI controls
+        env:
+          COMPATIBILITY_PROPOSAL: ${{ inputs.proposal || '{}' }}
+          CI_MAIBOT_SOURCE: maibot
+        run: |
+          python .github/scripts/compatibility.py prepare
+          uv run --isolated --no-project --python 3.12 --with-requirements requirements-test.txt \
+            --with "playwright==$PLAYWRIGHT_VERSION" --with "maibot-plugin-sdk==$CI_SDK_VERSION" \
+            python -m pytest tests/ci/test_browser.py -q --tb=short -p no:cacheprovider

@@ -1,0 +1,65 @@
+name: Daily MaiBot compatibility
+
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the compatibility patch after CI succeeds
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: maimai-tts-compatibility-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Check official latest releases
+    if: github.repository == 'WhiteCloudOL/maimai-tts-plugin' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      base: ${{ steps.plan.outputs.base }}
+      proposal: ${{ steps.plan.outputs.proposal }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/scripts/compatibility.py plan
+
+  validate:
+    name: Validate the candidate
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    uses: ./.github/workflows/contracts.yml
+    with:
+      ref: ${{ needs.plan.outputs.base }}
+      proposal: ${{ needs.plan.outputs.proposal }}
+
+  publish:
+    name: Publish the tested patch
+    needs: [plan, validate]
+    if: github.event_name == 'schedule' || inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.plan.outputs.base }}
+      - name: Commit and publish on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPATIBILITY_PROPOSAL: ${{ needs.plan.outputs.proposal }}
+        run: python .github/scripts/compatibility.py publish

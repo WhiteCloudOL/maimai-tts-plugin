@@ -1,0 +1,36 @@
+name: Python dependency audit
+
+on:
+  schedule:
+    - cron: "41 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: "0.13.7"
+          enable-cache: false
+      - name: Resolve and audit runtime dependencies
+        run: |
+          printf 'maibot-plugin-sdk==%s\n' "$(jq -r .sdk.max_version _manifest.json)" > "$RUNNER_TEMP/sdk.in"
+          uv pip compile --python-version 3.12 requirements.txt "$RUNNER_TEMP/sdk.in" -o "$RUNNER_TEMP/requirements.txt"
+          status=0
+          uvx --python 3.12 pip-audit@2.9.0 --strict --disable-pip --no-deps \
+            -r "$RUNNER_TEMP/requirements.txt" -f json -o "$RUNNER_TEMP/audit.json" || status=$?
+          test "$status" -le 1
+          jq -e 'has("dependencies")' "$RUNNER_TEMP/audit.json" > /dev/null
+          {
+            echo '## Python 依赖漏洞报告'
+            jq -r '.dependencies[] | . as $dep | .vulns[]? | "- \($dep.name) \($dep.version) · \(.id) · 修复版本 \(.fix_versions | join(", "))"' "$RUNNER_TEMP/audit.json"
+            jq -r 'if ([.dependencies[].vulns[]?] | length) == 0 then "未发现已知漏洞。" else empty end' "$RUNNER_TEMP/audit.json"
+          } >> "$GITHUB_STEP_SUMMARY"
