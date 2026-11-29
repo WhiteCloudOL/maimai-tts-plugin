@@ -61,9 +61,9 @@ def host_releases() -> Dict[str, str]:
     pages = json.loads(command("gh", "api", "--paginate", "--slurp", f"repos/{HOST_REPO}/releases?per_page=100"))
     return {
         release["tag_name"].removeprefix("v"): release["tag_name"]
-        for page in pages for release in page
-        if not release["draft"] and not release["prerelease"]
-        and re.fullmatch(r"v?\d+\.\d+\.\d+", release["tag_name"])
+        for page in pages
+        for release in page
+        if not release["draft"] and not release["prerelease"] and re.fullmatch(r"v?\d+\.\d+\.\d+", release["tag_name"])
     }
 
 
@@ -87,10 +87,9 @@ def plan() -> None:
     published = stable_release(PLUGIN_REPO)
     host, sdk = stable_release(HOST_REPO), stable_release(SDK_REPO)
     resume = known["release"] == current and version(current) > version(published["version"])
-    updated = (
-        version(host["version"])[:2] > version(manifest["host_application"]["max_version"])[:2]
-        or version(sdk["version"]) > version(manifest["sdk"]["max_version"])
-    )
+    updated = version(host["version"])[:2] > version(manifest["host_application"]["max_version"])[:2] or version(
+        sdk["version"]
+    ) > version(manifest["sdk"]["max_version"])
     if resume:
         releases = host_releases()
         host, sdk = {"version": known["host"], "tag": releases[known["host"]]}, {"version": known["sdk"]}
@@ -127,7 +126,9 @@ def apply_proposal(proposal: Dict[str, Any]) -> None:
         upstream = host_series_max(proposal[field]) if field == "host" else proposal[field]
         new = max(old, upstream, key=version)
         bounds["max_version"] = new
-        readme = readme.replace(f"{label} {low}–{old}", f"{label} {low}–{new}").replace(f"-{low}--{old}", f"-{low}--{new}")
+        readme = readme.replace(f"{label} {low}–{old}", f"{label} {low}–{new}").replace(
+            f"-{low}--{old}", f"-{low}--{new}"
+        )
 
     manifest["version"] = number
     write_json(MANIFEST, manifest)
@@ -174,8 +175,13 @@ def check() -> Dict[str, Any]:
     if ui["schema_version"] != 2 or "custom_pages" not in ui["required_capabilities"]:
         raise ValueError("Expected a schema v2 custom WebUI")
     required = [
-        "plugin.py", "LICENSE", "requirements.txt", manifest["changelog"], manifest["display"]["icon"]["value"],
-        "assets/voice_presets.json", "assets/breeze_audio_tags.json",
+        "plugin.py",
+        "LICENSE",
+        "requirements.txt",
+        manifest["changelog"],
+        manifest["display"]["icon"]["value"],
+        "assets/voice_presets.json",
+        "assets/breeze_audio_tags.json",
     ]
     pages = ui["pages"]
     if not pages or len({page["id"] for page in pages}) != len(pages):
@@ -188,7 +194,8 @@ def check() -> Dict[str, Any]:
         if path.is_absolute() or not path.resolve().is_relative_to(Path.cwd()) or not path.is_file():
             raise ValueError(f"Missing or unsafe package path: {value}")
     requirements = {
-        dependency["name"] + dependency["version_spec"] for dependency in manifest["dependencies"]
+        dependency["name"] + dependency["version_spec"]
+        for dependency in manifest["dependencies"]
         if dependency["type"] == "python_package"
     }
     if requirements != set(Path("requirements.txt").read_text(encoding="utf-8").splitlines()):
@@ -206,7 +213,9 @@ def matrix(proposal: Dict[str, Any]) -> None:
         highest, latest_sdk = proposal["host_commit"], proposal["sdk"]
         most_recent = proposal["host"]
     else:
-        most_recent = max((num for num in releases if version(min_host) <= version(num) <= version(max_host)), key=version)
+        most_recent = max(
+            (num for num in releases if version(min_host) <= version(num) <= version(max_host)), key=version
+        )
         highest, latest_sdk = host_commit(releases[most_recent]), max_sdk
     hosts = [
         {"version": min_host, "commit": lowest, "sdk": min_sdk},
@@ -214,7 +223,12 @@ def matrix(proposal: Dict[str, Any]) -> None:
     ]
     if hosts[0] == hosts[1]:
         hosts.pop()
-    emit(sdk=list(dict.fromkeys((min_sdk, max_sdk))), hosts={"include": hosts}, browser_host=highest, browser_sdk=latest_sdk)
+    emit(
+        sdk=list(dict.fromkeys((min_sdk, max_sdk))),
+        hosts={"include": hosts},
+        browser_host=highest,
+        browser_sdk=latest_sdk,
+    )
 
 
 def notes(manifest: Dict[str, Any], proposal: Dict[str, Any]) -> str:
@@ -256,14 +270,30 @@ def publish(proposal: Dict[str, Any]) -> None:
         if existing:
             raise ValueError(f"{tag} already exists")
         subprocess.run(["git", "add", "--", *map(str, PACKAGE_FILES)], check=True)
-        subprocess.run([
-            "git", "-c", "user.name=github-actions[bot]",
-            "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-            "commit", "-m", f"chore(release): prepare {tag} for upstream compatibility",
-        ], check=True)
-        subprocess.run([
-            "git", "push", "--atomic", "origin", "HEAD:refs/heads/main", f"HEAD:{tag_ref}",
-        ], check=True)
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=github-actions[bot]",
+                "-c",
+                "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+                "commit",
+                "-m",
+                f"chore(release): prepare {tag} for upstream compatibility",
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                "git",
+                "push",
+                "--atomic",
+                "origin",
+                "HEAD:refs/heads/main",
+                f"HEAD:{tag_ref}",
+            ],
+            check=True,
+        )
     target = command("git", "rev-parse", "HEAD")
     if command("git", "ls-remote", "origin", "refs/heads/main").split()[0] != target:
         raise ValueError("main moved before publishing the tested revision")
@@ -271,10 +301,25 @@ def publish(proposal: Dict[str, Any]) -> None:
         raise ValueError(f"{tag} moved before publishing the tested revision")
     if stable_release(PLUGIN_REPO)["tag"] != proposal["previous"]:
         raise ValueError("The latest plugin release changed before publishing")
-    subprocess.run([
-        "gh", "release", "create", tag, "--repo", PLUGIN_REPO, "--latest", "--verify-tag",
-        "--title", f"{manifest['name']} {tag}", "--notes-file", "-",
-    ], input=body, encoding="utf-8", check=True)
+    subprocess.run(
+        [
+            "gh",
+            "release",
+            "create",
+            tag,
+            "--repo",
+            PLUGIN_REPO,
+            "--latest",
+            "--verify-tag",
+            "--title",
+            f"{manifest['name']} {tag}",
+            "--notes-file",
+            "-",
+        ],
+        input=body,
+        encoding="utf-8",
+        check=True,
+    )
 
 
 def main() -> None:

@@ -54,11 +54,19 @@ async def configure(supervisor: PluginRunnerSupervisor, endpoint: str, probabili
     snapshot = await invoke_api(supervisor, "studio_state")
     config = snapshot["config"]
     config["feature"].update(probability_enabled=True, probability=probability, delivery_format="source")
-    config["profiles"] = [{
-        "id": "ci", "name": "Loopback", "kind": "openai", "base_url": endpoint + "/v1",
-        "api_key": "local-ci-placeholder", "model": "gpt-4o-mini-tts", "voice": "alloy",
-        "response_format": "wav", "tone": {"mode": "dynamic", "allowed": ["neutral", "happy"]},
-    }]
+    config["profiles"] = [
+        {
+            "id": "ci",
+            "name": "Loopback",
+            "kind": "openai",
+            "base_url": endpoint + "/v1",
+            "api_key": "local-ci-placeholder",
+            "model": "gpt-4o-mini-tts",
+            "voice": "alloy",
+            "response_format": "wav",
+            "tone": {"mode": "dynamic", "allowed": ["neutral", "happy"]},
+        }
+    ]
     config["primary"] = {"provider_id": "ci", "model_id": "gpt-4o-mini-tts"}
     return await invoke_api(supervisor, "studio_save", payload=json.dumps(config), revision=config["revision"])
 
@@ -66,13 +74,17 @@ async def configure(supervisor: PluginRunnerSupervisor, endpoint: str, probabili
 async def planner_options(supervisor: PluginRunnerSupervisor, context: ToolAvailabilityContext) -> Dict[str, Any]:
     spec = reply.get_tool_spec(context)
     tool = {"type": "function", "function": {"name": "reply", "parameters": spec.parameters_schema}}
-    common = dict(session_id=STREAM, item_schema_version=1, selected_history_count=0,
-                  built_message_count=0, selection_reason="ci")
+    common = dict(
+        session_id=STREAM, item_schema_version=1, selected_history_count=0, built_message_count=0, selection_reason="ci"
+    )
     await supervisor.invoke_hook("maisaka.planner.before_request", items=[], tool_definitions=[tool], **common)
     result = await supervisor.invoke_hook(
         "maisaka.planner.after_response",
         output_items=[{"item_type": "FunctionCallItem", "tool_call": {"func_name": "reply", "args": {}}}],
-        prompt_tokens=0, completion_tokens=0, total_tokens=0, **common,
+        prompt_tokens=0,
+        completion_tokens=0,
+        total_tokens=0,
+        **common,
     )
     options = result.kwargs["output_items"][0]["tool_call"]["args"]["plugin_options"]
     assert options == {EXTENSION: {}}
@@ -81,12 +93,20 @@ async def planner_options(supervisor: PluginRunnerSupervisor, context: ToolAvail
 
 def make_context(supervisor: PluginRunnerSupervisor, monkeypatch: pytest.MonkeyPatch) -> BuiltinToolRuntimeContext:
     stream = SimpleNamespace(platform="qq", account_id="bot", user_id="sender", group_id="", is_group_session=False)
-    target = SimpleNamespace(message_id="source", message_info=SimpleNamespace(
-        user_info=SimpleNamespace(user_id="sender", user_cardname="", user_nickname="CI"),
-    ))
+    target = SimpleNamespace(
+        message_id="source",
+        message_info=SimpleNamespace(
+            user_info=SimpleNamespace(user_id="sender", user_cardname="", user_nickname="CI"),
+        ),
+    )
     runtime = SimpleNamespace(
-        chat_stream=stream, session_id=STREAM, log_prefix="[CI]", _chat_history=[],
-        _update_stage_status=Mock(), build_reply_history=Mock(), record_planner_reply=Mock(),
+        chat_stream=stream,
+        session_id=STREAM,
+        log_prefix="[CI]",
+        _chat_history=[],
+        _update_stage_status=Mock(),
+        build_reply_history=Mock(),
+        record_planner_reply=Mock(),
         find_source_message_by_id=Mock(return_value=target),
     )
     context = BuiltinToolRuntimeContext(engine=None, runtime=runtime)
@@ -99,13 +119,22 @@ def make_context(supervisor: PluginRunnerSupervisor, monkeypatch: pytest.MonkeyP
 
 
 async def send_case(
-    supervisor: PluginRunnerSupervisor, context: BuiltinToolRuntimeContext, monkeypatch: pytest.MonkeyPatch,
-    options: Dict[str, Any], *, mode: Optional[str] = None, supplement: bool = False, check_tone_prompt: bool = True,
+    supervisor: PluginRunnerSupervisor,
+    context: BuiltinToolRuntimeContext,
+    monkeypatch: pytest.MonkeyPatch,
+    options: Dict[str, Any],
+    *,
+    mode: Optional[str] = None,
+    supplement: bool = False,
+    check_tone_prompt: bool = True,
 ) -> List[Any]:
     async def generate(**kwargs):
         args = kwargs["reply_tool_args"]
         prompt = await supervisor.invoke_hook(
-            "maisaka.replyer.before_request", session_id=STREAM, reply_tool_args=args, extra_prompt="",
+            "maisaka.replyer.before_request",
+            session_id=STREAM,
+            reply_tool_args=args,
+            extra_prompt="",
         )
         if check_tone_prompt and mode is None and not supplement:
             assert "[mmtts:" in prompt.kwargs["extra_prompt"]
@@ -125,11 +154,16 @@ async def send_case(
             return [None]
 
         async def planner():
-            plan = ReplySupplementPlan(msg_id=None, attach_voice=mode, plugin_options=options, parts=[{"type": "reply"}])
+            plan = ReplySupplementPlan(
+                msg_id=None, attach_voice=mode, plugin_options=options, parts=[{"type": "reply"}]
+            )
             return ReplySupplement(plan, None, asyncio.create_task(body()), {})
 
         result = await reply.execute_reply(
-            context, {"chat_anlyze": "CI"}, call_id="ci", supplement_runner=planner,
+            context,
+            {"chat_anlyze": "CI"},
+            call_id="ci",
+            supplement_runner=planner,
         )
     else:
         result = await reply.handle_tool(context, ToolInvocation(tool_name="reply", call_id="ci", arguments=arguments))
@@ -168,8 +202,13 @@ async def test_archive_lifecycle_and_reply_delivery(tmp_path, monkeypatch):
 
     async def speak(request):
         calls.append(await request.json())
-        return web.json_response({"error": "upstream unavailable"}, status=503) if fail else web.Response(
-            body=audio, content_type="audio/wav",
+        return (
+            web.json_response({"error": "upstream unavailable"}, status=503)
+            if fail
+            else web.Response(
+                body=audio,
+                content_type="audio/wav",
+            )
         )
 
     app = web.Application()

@@ -20,9 +20,16 @@ def workspace(tmp_path, monkeypatch):
     checkout = tmp_path / "plugin"
     checkout.mkdir()
     monkeypatch.chdir(checkout)
-    for path in (*compat.PACKAGE_FILES, Path("requirements.txt"), Path("webui.json"), Path("plugin.py"),
-                 Path("LICENSE"), Path("assets/icon.svg"), Path("assets/voice_presets.json"),
-                 Path("assets/breeze_audio_tags.json")):
+    for path in (
+        *compat.PACKAGE_FILES,
+        Path("requirements.txt"),
+        Path("webui.json"),
+        Path("plugin.py"),
+        Path("LICENSE"),
+        Path("assets/icon.svg"),
+        Path("assets/voice_presets.json"),
+        Path("assets/breeze_audio_tags.json"),
+    ):
         path.parent.mkdir(parents=True, exist_ok=True)
         copyfile(ROOT / path, path)
     outputs = {}
@@ -157,4 +164,7 @@ def test_competing_tag_keeps_remote_main_unchanged(workspace, monkeypatch, bare_
     compat.apply_proposal(proposal)
     with pytest.raises(CalledProcessError):
         compat.publish(proposal)
-    assert git_command("git", "-C", str(bare_remote), "rev-parse", "refs/heads/main", tag_ref).splitlines() == [base, base]
+    assert git_command("git", "-C", str(bare_remote), "rev-parse", "refs/heads/main", tag_ref).splitlines() == [
+        base,
+        base,
+    ]

@@ -69,18 +69,31 @@ def fixture_page() -> str:
     from maimai_tts_browser.domain.voice_catalog import get_catalog_payload
 
     profiles = [
-        {"id": identifier, "name": name, "kind": "openai", "base_url": "https://example.test/v1",
-         "model": "gpt-4o-mini-tts", "voice": "alloy", "voices": [{"id": "coral", "name": "Coral"}]}
+        {
+            "id": identifier,
+            "name": name,
+            "kind": "openai",
+            "base_url": "https://example.test/v1",
+            "model": "gpt-4o-mini-tts",
+            "voice": "alloy",
+            "voices": [{"id": "coral", "name": "Coral"}],
+        }
         for identifier, name in (("p_openai", "日常 OpenAI"), ("p_second", "备用 OpenAI"))
     ]
-    config = StudioConfig.model_validate({
-        "profiles": profiles, "primary": {"provider_id": "p_openai", "model_id": "gpt-4o-mini-tts"},
-    }).model_dump(mode="json")
+    config = StudioConfig.model_validate(
+        {
+            "profiles": profiles,
+            "primary": {"provider_id": "p_openai", "model_id": "gpt-4o-mini-tts"},
+        }
+    ).model_dump(mode="json")
     for profile in config["profiles"]:
         profile["has_api_key"] = bool(profile.pop("api_key"))
     payload = {
-        **get_catalog_payload(), "config": config, "intonation": {"labels": TONE_LABELS, "rules": TONE_RULES},
-        "history": [], "cache": {},
+        **get_catalog_payload(),
+        "config": config,
+        "intonation": {"labels": TONE_LABELS, "rules": TONE_RULES},
+        "history": [],
+        "cache": {},
     }
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as output:
@@ -109,7 +122,9 @@ def test_settings_and_preview(width, height):
         page.set_default_timeout(10000)
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.route("http://localhost:7999/", lambda route: route.fulfill(body=html, content_type="text/html; charset=utf-8"))
+        page.route(
+            "http://localhost:7999/", lambda route: route.fulfill(body=html, content_type="text/html; charset=utf-8")
+        )
         page.goto("http://localhost:7999/")
         frame = page.frame_locator("iframe")
 

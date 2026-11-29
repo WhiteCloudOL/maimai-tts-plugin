@@ -4,7 +4,7 @@ PR 和提交会触发 **Plugin CI**。工作流按插件清单选择 SDK 上下�
 
 - 宿主从 Git 源码归档安装插件，启动实际 Runner，通过 RPC 验证加载、配置保存、重载和卸载。回复走宿主的 Planner、Replyer 和扩展链路，支持并行补充器和原生语音的宿主额外检查这两个入口。合成用本地 HTTP 服务，模型回复与聊天发送使用测试替身。
 - 浏览器测试使用官方 WebUI SDK 的 iframe 消息桥，覆盖桌面与手机上的服务商切换、音色选择、配置保存、试听和语调开关联动。
-- 包检查对齐 manifest、WebUI 声明、README、版本、兼容范围、changelog 和运行文件，Ruff 检查 Python 导入、未定义名称和常见错误。
+- 包检查对齐 manifest、WebUI 声明、README、版本、兼容范围、changelog 和运行文件。Ruff 检查 Python 导入、未定义名称和常见错误，并检查 `.github/scripts` 与 `tests/ci` 中的 Python 格式。
 - **Python dependency audit** 每周一扫描可解析的运行时依赖，漏洞列表写入 Actions Summary。扫描报告独立于 PR 检查。
 
 ## 兼容性自动发布
