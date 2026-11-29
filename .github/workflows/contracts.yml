@@ -41,10 +41,10 @@ jobs:
         run: python .github/scripts/compatibility.py matrix
       - name: Check Python code
         run: >-
-          uvx ruff@0.13.3 check --select F,B006,B008
+          uvx ruff@0.13.3 check --isolated --select F,B006,B008
           api components domain infrastructure providers services settings plugin.py tests/ci .github/scripts
       - name: Check CI Python formatting
-        run: uvx ruff@0.13.3 format --check .github/scripts tests/ci
+        run: uvx ruff@0.13.3 format --isolated --line-length 120 --check .github/scripts tests/ci
       - name: Test compatibility release decisions
         run: uv run --isolated --no-project --python 3.12 --with pytest==9.2.0 pytest tests/ci/test_release.py -q -p no:cacheprovider
 
