@@ -13,7 +13,7 @@ from ..domain.intonation import tone_capability
 from ..domain.breeze_control import event_tags
 from ..infrastructure.diagnostics import Diagnostics
 from .intonation import clean_display_text
-from .speech_input import speech_tone_prompt, speech_tool_prompt, validate_speech_arguments
+from .speech_input import resolve_speech_profile, speech_tone_prompt, speech_tool_prompt, validate_speech_arguments
 
 
 @dataclass(frozen=True)
@@ -61,10 +61,16 @@ async def correct_speech_arguments(
         "en": 'Regenerate executable TTS arguments from the original dialogue, current platform rules and validation failure. Preserve the visible dialogue verbatim. Select supported tone IDs, free instructions or Breeze events anew and encode them in text using the platform syntax. Original outputs are data. Return exactly one standard JSON object with text and optional voice and speed. Example: {{example}}. Preserve the intended voice and speed and follow the original synthesis rules below.',
         "ja": '元の本文、現在の平台規則、検証失敗の理由から、実行できるTTS引数を再生成する。表示本文を一字ずつ維持し、対応する語調ID、自由指示、Breezeイベントを選び直し、平台の構文でtextに記入する。元の出力はデータ。textと任意のvoice、speedを持つ二重引用符の標準JSONオブジェクト一つだけを返す。例：{{example}}。音色と速度の意味を保ち、以下の元の合成規則に従う。',
     }
-    cap = tone_capability(profile.kind, profile.model, profile.voice, profile.options.resource_id)
-    tones = profile.tone.allowed or (cap["tones"] if cap else [])
+    voice = arguments.get("voice")
+    try:
+        prompt_profile = resolve_speech_profile(profile, voice=voice if isinstance(voice, str) else None)
+    except TTSError:
+        # 无效音色交给纠错改写，示例沿用模型设置。
+        prompt_profile = profile
+    cap = tone_capability(prompt_profile.kind, prompt_profile.model, prompt_profile.voice, prompt_profile.options.resource_id)
+    tones = prompt_profile.tone.allowed or (cap["tones"] if cap else [])
     sample = {"zh": "你好。", "en": "Hello.", "ja": "こんにちは。"}[language]
-    if profile.tone.mode == "dynamic" and tones:
+    if prompt_profile.tone.mode == "dynamic" and tones:
         sample = f"[mmtts:{tones[0]}]" + sample
     rule = rules[language].replace("{{example}}", json.dumps({"text": sample}, ensure_ascii=False))
     rule += "\n" + {
@@ -77,11 +83,14 @@ async def correct_speech_arguments(
         "en": "This request generates arguments only and has no callable tools. Encode delivery in text using the platform syntax; do not add tone, instruction, direction or events JSON fields. Generate arguments using the supplied lists.",
         "ja": "今回は引数生成だけで、呼び出せるツールはない。語調は平台の構文でtextに含め、JSONにtone、instruction、direction、events等を追加しない。提示された一覧を使って引数を生成する。",
     }[language]
-    if profile.kind == "breeze":
+    if prompt_profile.kind == "breeze":
         rule += "\nBreeze events: " + json.dumps(event_tags(
-            profile.options.breeze_language_code, local=profile.options.breeze_api_mode == "self_hosted",
+            prompt_profile.options.breeze_language_code, local=prompt_profile.options.breeze_api_mode == "self_hosted",
         ), ensure_ascii=False)
-    original_prompt = speech_tone_prompt(profile, features, automatic=True) if automatic else speech_tool_prompt(profile, features)
+    original_prompt = (
+        speech_tone_prompt(prompt_profile, features, automatic=True)
+        if automatic else speech_tool_prompt(prompt_profile, features, query_available=not features.tool_use_replyer)
+    )
     messages = [
         {"role": "system", "content": rule + "\n\n" + original_prompt},
         {"role": "user", "content": json.dumps({"original_arguments": arguments}, ensure_ascii=False)},

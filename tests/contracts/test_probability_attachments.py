@@ -179,7 +179,7 @@ async def test_probability_respects_host_voice_precedence(serve, service, mode, 
     if host_prefers_plugin:
         bot._sample_probability.assert_called_once_with()
         assert [call["text"] for call in calls] == ["[轻笑]" + TEXT]
-        assert [part["type"] for part in transformed["messages"][0]["segments"]] == ["text", "voice"]
+        assert [part["type"] for part in transformed["messages"][0]["segments"]] == ["text", "dict", "voice"]
     else:
         bot._sample_probability.assert_not_called()
         assert not calls and transformed.get("messages", messages) == [message(text())]

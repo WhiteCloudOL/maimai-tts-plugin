@@ -3,10 +3,6 @@
 from copy import deepcopy
 from typing import Any, Dict, List, Optional, Tuple
 
-import base64
-import hashlib
-import json
-
 SPEECH_SEGMENTS = {"text", "at", "reply", "emoji"}
 
 
@@ -43,20 +39,3 @@ def delivery_attachments(
 def batch_text(segments: List[Dict[str, Any]]) -> str:
     """发送摘要取自本批正文，媒体二进制与描述继续由宿主处理。"""
     return "".join(segment["data"] for segment in segments if segment.get("type") == "text")
-
-
-def source_key(segments: List[Dict[str, Any]]) -> str:
-    """同音频并发回复按正文与原生附件区分，引用由发送阶段单独判定。"""
-    values = []
-    for segment in segments:
-        kind = segment.get("type")
-        if kind == "text":
-            values.append((kind, segment["data"]))
-        elif kind == "at":
-            values.append((kind, segment["data"]["target_user_id"]))
-        elif kind == "emoji":
-            binary_hash = str(segment.get("hash") or "")
-            if not binary_hash and segment.get("binary_data_base64"):
-                binary_hash = hashlib.sha256(base64.b64decode(segment["binary_data_base64"], validate=True)).hexdigest()
-            values.append((kind, binary_hash, segment["data"]))
-    return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode("utf-8")).hexdigest()

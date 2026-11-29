@@ -1,7 +1,7 @@
 """麦麦TTS语音：框架生命周期与工作台 API 的薄适配。"""
 
 from maibot_sdk import API, MaiBotPlugin
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Optional, Set, Tuple
 
 import json
 
@@ -38,7 +38,7 @@ class TTSPlugin(PluginAPIMixin, IntonationMixin, ProbabilityMixin, MessagingMixi
         self._probability_prepare_scopes: Dict[str, Tuple[str, bool, float]] = {}
         self._voice_reply_states: Dict[str, VoiceReplyState] = {}
         self._voice_reply_prompted_ids: Dict[str, float] = {}
-        self._probability_voice_states: Dict[Tuple[str, str, str], List[ProbabilityVoiceState]] = {}
+        self._probability_voice_states: Dict[str, ProbabilityVoiceState] = {}
         self._probability_attachment_states: Dict[str, ProbabilityAttachmentState] = {}
 
     @property

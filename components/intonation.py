@@ -11,7 +11,7 @@ from ..domain.adaptive_tone import direction_limit
 from ..domain.intonation import tone_capability, tone_choices
 from ..domain.models import Profile, TTSError
 from ..domain.prompts import DEFAULT_PROMPTS, has_variable, prompt_template, render_prompt
-from ..services.speech_input import speech_tone_prompt, speech_tool_parameters, speech_tool_prompt
+from ..services.speech_input import resolve_speech_profile, speech_tone_prompt, speech_tool_parameters, speech_tool_prompt
 
 
 class IntonationMixin:
@@ -72,7 +72,7 @@ class IntonationMixin:
             )
         return result
 
-    def primary_tone_profile(self) -> Optional[Profile]:
+    def primary_model_profile(self) -> Optional[Profile]:
         config = self.store.config
         if config.primary is None:
             return None
@@ -80,10 +80,15 @@ class IntonationMixin:
         profile = self.store.profile(target.provider_id)
         if target.model_id:
             profile = profile.for_model(target.model_id)
-        return profile.with_synthesis_overrides(voice=target.voice).with_selected_voice()
+        return profile.with_synthesis_overrides(voice=target.voice)
 
-    def dynamic_tone_prompt(self, *, automatic: bool, adaptive: bool = False) -> str:
-        profile = self.primary_tone_profile()
+    def primary_tone_profile(self, *, voice: Optional[str] = None) -> Optional[Profile]:
+        profile = self.primary_model_profile()
+        return resolve_speech_profile(profile, voice=voice) if profile is not None else None
+
+    def dynamic_tone_prompt(
+        self, profile: Optional[Profile], *, automatic: bool, adaptive: bool = False,
+    ) -> str:
         if profile is None or profile.tone.mode != "dynamic":
             return ""
         cap = tone_capability(profile.kind, profile.model, profile.voice, profile.options.resource_id)
@@ -135,7 +140,7 @@ class IntonationMixin:
             ]
         elif tool_enabled:
             # 默认模式沿用原版 mmtts_speak、自定义工具提示词与动态语调下的 mmtts_tone_options。
-            prompt = self.dynamic_tone_prompt(automatic=False)
+            prompt = self.dynamic_tone_prompt(profile, automatic=False)
             tool_prompt = (
                 prompt_template(self.features.prompt_overrides, profile.kind, "tool", self.features.tone_prompt_language)
                 if profile is not None else DEFAULT_PROMPTS["tool"][self.features.tone_prompt_language]
@@ -257,11 +262,6 @@ class IntonationMixin:
             return {"action": "continue"}
         if self._uses_legacy_native_voice(reply_tool_args):
             return {"action": "continue"}
-        if voice_active and isinstance(reply_tool_args, dict):
-            reply_id = reply_tool_args.get("_reply_id", "")
-            if isinstance(reply_id, str) and reply_id:
-                self._remove_expired_probability_states()
-                self._voice_reply_prompted_map()[reply_id] = monotonic() + 600
         if probability_active:
             if self._has_rich_reply_attachment(reply_tool_args):
                 return {"action": "continue"}
@@ -269,15 +269,25 @@ class IntonationMixin:
             if not self._is_prepared_probability_scope_allowed(reply_tool_args, session_id):
                 return {"action": "continue"}
         adaptive = self.features.probability_tone_enabled if probability_active else False
-        if adaptive:
-            # 其他平台由后置分类选择语调；Breeze 继续提示局部表演，避免丢失事件与停顿能力。
-            profile = self.primary_tone_profile()
-            if profile is None or profile.kind != "breeze":
-                return {"action": "continue"}
-        prompt = self.dynamic_tone_prompt(automatic=True, adaptive=adaptive)
+        voice = None
+        if voice_active:
+            voice, _ = self._extract_voice_reply_overrides(self._voice_reply_parameters(reply_tool_args))
+        try:
+            profile = self.primary_tone_profile(voice=self._normalize_voice_override(voice))
+        except TTSError as exc:
+            self.service.log.debug("暂缓语调提示，交由回复扩展校验音色", error=str(exc))
+            return {"action": "continue"}
+        # 其他平台由后置分类选择语调；Breeze 继续提示局部表演，避免丢失事件与停顿能力。
+        if adaptive and (profile is None or profile.kind != "breeze"):
+            return {"action": "continue"}
+        prompt = self.dynamic_tone_prompt(profile, automatic=True, adaptive=adaptive)
         if not prompt:
             return {"action": "continue"}
         if voice_active:
+            reply_id = reply_tool_args.get("_reply_id", "")
+            if isinstance(reply_id, str) and reply_id:
+                self._remove_expired_probability_states()
+                self._voice_reply_prompted_map()[reply_id] = monotonic() + 600
             voice_notice = {
                 "zh": "本轮回复将合成为语音发送；开头附带的控制标签（如 [mmtts:...]）会由插件自动识别并移除，不属于多余前后缀或括号，请按当下情绪自然选用。",
                 "en": "This reply will be synthesized as speech; any leading control tag (such as [mmtts:...]) is automatically parsed and stripped by the plugin and does not count as extra prefix or brackets, so feel free to use one when it fits the mood.",

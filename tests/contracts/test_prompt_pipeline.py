@@ -16,7 +16,7 @@ from maimai_tts_contract.components.intonation import IntonationMixin
 from maimai_tts_contract.components.messaging import MessagingMixin
 from maimai_tts_contract.components.probability import ProbabilityMixin
 from maimai_tts_contract.domain.adaptive_tone import adaptive_prompt, parse_adaptive_tone
-from maimai_tts_contract.domain.models import Features, Profile, RouteTarget, StudioConfig, TTSError
+from maimai_tts_contract.domain.models import Features, Profile, RouteTarget, StudioConfig, ToneSettings, TTSError, Voice
 from maimai_tts_contract.domain.prompts import PLATFORM_DEFAULTS, validate_prompt
 from maimai_tts_contract.plugin import TTSPlugin
 
@@ -532,7 +532,7 @@ async def test_voice_reply_respects_maibot_148_native_voice_precedence(serve, se
 
     if host_prefers_plugin:
         assert [call["text"] for call in calls] == ["[轻笑]" + TEXT]
-        assert [part["type"] for part in transformed["messages"][0]["segments"]] == ["text", "voice"]
+        assert [part["type"] for part in transformed["messages"][0]["segments"]] == ["text", "dict", "voice"]
     else:
         assert not calls
         assert not any(
@@ -880,3 +880,88 @@ async def test_probability_replyer_prompt_respects_adaptive_mode_for_breeze_and_
         session_id="test-stream", reply_tool_args={"_reply_id": "r-adapt", "plugin_options": {ext: {}}},
     )
     assert ("modified_kwargs" in res) is expect_injected
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repair", [False, True])
+async def test_replyer_uses_temporary_voice_rules_for_prompt_and_synthesis(serve, service, repair):
+    calls = []
+    selected = profile("openai", await serve(tts_endpoint("openai", calls)))
+    selected.voices.append(Voice(id="nova", name="Nova", tone=ToneSettings(mode="dynamic", emotion="sad", allowed=["sad"])))
+    service.store._config = StudioConfig(
+        profiles=[selected],
+        primary=RouteTarget(provider_id="openai", model_id=selected.model),
+        feature=Features(delivery_format="source", tool_use_replyer=True, allow_voice_override=True),
+    )
+    bot = ReplyerPromptBot(service)
+    reply_id = "alternate-voice"
+    params = {"voice": "Nova"}
+    args = {"_reply_id": reply_id, "plugin_options": {bot._voice_reply_extension_name(): params}}
+    prompt = await bot.prepare_dynamic_tone_prompt(reply_tool_args=args, session_id="test-stream")
+    rules = prompt["modified_kwargs"]["extra_prompt"]
+    assert "sad" in rules and "happy" not in rules
+
+    tagged = "[mmtts:sad]" + TEXT
+    bot.ctx.call_capability.return_value = {"success": True, "response": json.dumps({"text": tagged, **params})}
+    processed = await bot.prepare_probability_tts_reply(
+        response=("[mmtts:happy]" + TEXT) if repair else tagged,
+        session_id="test-stream",
+        reply_tool_args=args,
+    )
+    if repair:
+        bot.ctx.call_capability.assert_awaited_once()
+        correction_rules = bot.ctx.call_capability.await_args.kwargs["prompt"][0]["content"]
+        assert "[mmtts:sad]" in correction_rules and "happy" not in correction_rules
+    else:
+        bot.ctx.call_capability.assert_not_awaited()
+
+    await bot.handle_voice_reply(
+        "before_send", reply_id, session_id="test-stream", parameters=params,
+        messages=[{"segments": [{"type": "text", "data": processed["modified_kwargs"]["response"]}], "quote_previous": False}],
+    )
+    assert len(calls) == 1
+    assert calls[0]["input"] == TEXT and calls[0]["voice"] == "nova"
+    assert "悲伤" in calls[0]["instructions"]
+
+
+@pytest.mark.asyncio
+async def test_explicit_and_probability_replies_keep_their_own_text_when_sent_in_reverse_order(serve, service):
+    calls = []
+    selected = profile("openai", await serve(tts_endpoint("openai", calls)))
+    service.store._config = StudioConfig(
+        profiles=[selected],
+        primary=RouteTarget(provider_id="openai", model_id=selected.model),
+        feature=Features(
+            delivery_format="source", tool_use_replyer=True, probability_enabled=True,
+            probability=1, probability_keep_text=True, tool_keep_text=False,
+        ),
+    )
+    bot = ReplyerPromptBot(service)
+    stream = "test-stream"
+    probability = bot._probability_extension_name()
+    explicit = bot._voice_reply_extension_name()
+    for reply_id, extension in (("prob", probability), ("explicit", explicit)):
+        await bot.prepare_probability_tts_reply(
+            response=TEXT, session_id=stream, reply_tool_args={"_reply_id": reply_id, "plugin_options": {extension: {}}},
+        )
+
+    messages = [{"segments": [{"type": "text", "data": TEXT}], "quote_previous": False}]
+    first = await bot.handle_probability_tts(
+        "before_send", "prob", session_id=stream, messages=messages, chat={"is_group_chat": False},
+    )
+    second = await bot.handle_voice_reply("before_send", "explicit", session_id=stream, messages=messages)
+    first_segments = first["messages"][0]["segments"]
+    second_segments = second["messages"][0]["segments"]
+    assert len(calls) == 1 and first_segments[-1] == second_segments[-1]
+
+    for segments in (second_segments, first_segments):
+        result = await bot.arrange_probability_reply_quote(
+            message={"session_id": stream, "raw_message": segments}, set_reply=False,
+        )
+        assert result["modified_kwargs"]["message"]["raw_message"] == [segments[-1]]
+        if segments is second_segments:
+            bot.ctx.send.hybrid.assert_not_awaited()
+    bot.ctx.send.hybrid.assert_awaited_once()
+    assert bot.ctx.send.hybrid.await_args.args[0] == messages[0]["segments"]
+    assert not bot._probability_voice_states

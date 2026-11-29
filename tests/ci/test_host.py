@@ -18,12 +18,15 @@ from aiohttp import web
 import pytest
 
 from src.common.data_models.message_component_data_model import TextComponent, VoiceComponent
+from src.chat.message_receive.message import SessionMessage
+from src.common.data_models.mai_message_data_model import MessageInfo, UserInfo
 from src.common.data_models.reply_generation_data_models import LLMCompletionResult, ReplyGenerationResult
 from src.core.tooling import ToolAvailabilityContext, ToolInvocation
 from src.maisaka.builtin_tool import reply
 from src.maisaka.builtin_tool.context import BuiltinToolRuntimeContext
 from src.maisaka.chat_loop_service import register_maisaka_hook_specs
 from src.plugin_runtime import integration
+from src.plugin_runtime.capabilities.core import RuntimeCoreCapabilityMixin
 from src.plugin_runtime.host.hook_spec_registry import HookSpecRegistry
 from src.plugin_runtime.host.supervisor import PluginRunnerSupervisor
 from src.services.send_service import register_send_service_hook_specs
@@ -31,6 +34,7 @@ from src.services.send_service import register_send_service_hook_specs
 
 PLUGIN = "WhiteCloudOL.maimai-tts-plugin"
 EXTENSION = PLUGIN + ".probability_tts"
+EXPLICIT = PLUGIN + ".voice_reply"
 STREAM = "ci-stream"
 BODY = "我们发一条测试消息"
 TAGGED = "[mmtts:happy]" + BODY
@@ -127,6 +131,9 @@ async def send_case(
     mode: Optional[str] = None,
     supplement: bool = False,
     check_tone_prompt: bool = True,
+    reply_text: str = TAGGED,
+    prompts: Optional[List[str]] = None,
+    platform_delivery: bool = False,
 ) -> List[Any]:
     async def generate(**kwargs):
         args = kwargs["reply_tool_args"]
@@ -138,13 +145,24 @@ async def send_case(
         )
         if check_tone_prompt and mode is None and not supplement:
             assert "[mmtts:" in prompt.kwargs["extra_prompt"]
-        return True, ReplyGenerationResult(success=True, completion=LLMCompletionResult(response_text=TAGGED))
+        if prompts is not None:
+            prompts.append("\n".join((args.get("_plugin_reply_prompt", ""), prompt.kwargs["extra_prompt"])))
+        return True, ReplyGenerationResult(success=True, completion=LLMCompletionResult(response_text=reply_text))
 
     fake_replyer = SimpleNamespace(generate_reply_with_context=generate)
     monkeypatch.setattr(reply.replyer_manager, "get_replyer", lambda **_: fake_replyer)
     sender = AsyncMock(return_value=SimpleNamespace(message_id="sent"))
-    monkeypatch.setattr(reply.send_service, "_send_to_target_with_message", sender)
-    arguments = {"msg_id": "source", "reply_reference": "CI", "chat_anlyze": "CI", "plugin_options": options}
+    if platform_delivery:
+        sender = capture_platform_delivery(supervisor, context, monkeypatch)
+    else:
+        monkeypatch.setattr(reply.send_service, "_send_to_target_with_message", sender)
+    arguments = {
+        "msg_id": "source",
+        "set_quote": False,
+        "reply_reference": "CI",
+        "chat_anlyze": "CI",
+        "plugin_options": options,
+    }
     if mode is not None:
         arguments["attach_voice"] = mode
     if supplement:
@@ -168,7 +186,44 @@ async def send_case(
     else:
         result = await reply.handle_tool(context, ToolInvocation(tool_name="reply", call_id="ci", arguments=arguments))
     assert result.success, result.error_message
+    if platform_delivery:
+        parts = [part for call in sender.await_args_list for part in call.args[0].raw_message.components]
+        assert all(isinstance(part, (TextComponent, VoiceComponent)) for part in parts)
+        return parts
     return [part for call in sender.await_args_list for part in call.kwargs["message_sequence"].components]
+
+
+def capture_platform_delivery(supervisor, context, monkeypatch):
+    from datetime import datetime
+
+    service = reply.send_service
+    stream = context.runtime.chat_stream
+    stream.scope = ""
+    stream.context = None
+    stream.session_id = STREAM
+    target = SessionMessage(message_id="source", timestamp=datetime.now(), platform="qq")
+    target.message_info = MessageInfo(user_info=UserInfo(user_id="sender", user_nickname="CI"))
+    monkeypatch.setattr(context.runtime.find_source_message_by_id, "return_value", target)
+    monkeypatch.setattr(service._chat_manager, "get_session_by_session_id", lambda _: stream)
+    monkeypatch.setattr(service._chat_manager, "get_session_name", lambda _: "CI")
+    monkeypatch.setattr(service, "get_bot_account", lambda *_: "bot")
+    monkeypatch.setattr(service, "_get_runtime_manager", lambda: supervisor)
+    monkeypatch.setattr(service, "_store_sent_message", AsyncMock())
+    monkeypatch.setattr(service, "_notify_memory_automation_on_message_sent", AsyncMock())
+    monkeypatch.setattr(service, "_sync_sent_message_to_maisaka_history", Mock())
+    if hasattr(reply, "execute_reply"):
+        from src.desktop_pet.service import desktop_pet_service
+
+        monkeypatch.setattr(desktop_pet_service, "notify_reply", AsyncMock())
+    supervisor.capability_service.register_capability("send.hybrid", RuntimeCoreCapabilityMixin()._cap_send_hybrid)
+    sender = AsyncMock(return_value=SimpleNamespace(has_success=True, sent_receipts=[]))
+    platform = SimpleNamespace(
+        send_message=sender,
+        ensure_send_pipeline_ready=AsyncMock(),
+        build_route_key_from_message=lambda _: None,
+    )
+    monkeypatch.setattr(service, "get_platform_io_manager", lambda: platform)
+    return sender
 
 
 def assert_reply(parts: List[Any], *, audio: Optional[bytes] = None, text: bool = True) -> None:
@@ -267,3 +322,101 @@ async def test_archive_lifecycle_and_reply_delivery(tmp_path, monkeypatch):
         await supervisor.stop()
         await web_runner.cleanup()
     assert PLUGIN not in supervisor.get_loaded_plugin_ids()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("probability", "keep_text", "fail", "supplement", "mode"),
+    [
+        pytest.param(False, False, False, False, None, id="explicit-only"),
+        pytest.param(True, True, False, False, None, id="explicit-and-probability"),
+        pytest.param(True, False, True, False, None, id="explicit-failure-retains-text"),
+        pytest.param(True, False, False, True, None, id="parallel-explicit-and-probability"),
+        pytest.param(True, False, False, True, "voice_only", id="parallel-native-voice-only"),
+        pytest.param(True, False, False, True, "with_text", id="parallel-native-with-text"),
+    ],
+)
+async def test_explicit_reply_delivery(tmp_path, monkeypatch, probability, keep_text, fail, supplement, mode):
+    if supplement and not hasattr(reply, "execute_reply"):
+        pytest.skip("This MaiBot release has no parallel reply supplement")
+
+    archive = Path(os.environ["CI_PLUGIN_ARCHIVE"])
+    package = tmp_path / "plugins" / "maimai_tts_plugin"
+    with ZipFile(archive) as source:
+        source.extractall(package)
+
+    calls = []
+    audio = sample_wav()
+
+    async def speak(request):
+        calls.append(await request.json())
+        if fail:
+            return web.Response(status=503)
+        return web.Response(body=audio, content_type="audio/wav")
+
+    app = web.Application()
+    app.router.add_post("/v1/audio/speech", speak)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", 0).start()
+    hook_registry = HookSpecRegistry()
+    register_maisaka_hook_specs(hook_registry)
+    register_send_service_hook_specs(hook_registry)
+    supervisor = PluginRunnerSupervisor(plugin_dirs=[package.parent], hook_spec_registry=hook_registry)
+    monkeypatch.setattr(integration, "get_plugin_runtime_manager", lambda: SimpleNamespace(supervisors=[supervisor]))
+
+    try:
+        await asyncio.wait_for(supervisor.start(), timeout=90)
+        endpoint = f"http://127.0.0.1:{runner.addresses[0][1]}"
+        await configure(supervisor, endpoint, probability=float(probability))
+        config = (await invoke_api(supervisor, "studio_state"))["config"]
+        config["feature"].update(
+            tool_use_replyer=True,
+            tool_keep_text=keep_text,
+            probability_enabled=probability,
+            probability_tone_enabled=False,
+        )
+        await invoke_api(supervisor, "studio_save", payload=json.dumps(config), revision=config["revision"])
+        options = {EXPLICIT: {}, **({EXTENSION: {}} if probability else {})}
+        context = make_context(supervisor, monkeypatch)
+        if mode:
+            from src.maisaka.builtin_tool import reply_voice
+
+            native = AsyncMock(return_value=audio)
+            monkeypatch.setattr(reply_voice.model_config.model_task_config.tts, "model_list", ["local"])
+            monkeypatch.setattr(reply_voice, "synthesize_reply_speech", native)
+
+        prompts = []
+        parts = await send_case(
+            supervisor,
+            context,
+            monkeypatch,
+            options,
+            mode=mode,
+            supplement=supplement,
+            check_tone_prompt=False,
+            reply_text=BODY if supplement and not mode else TAGGED,
+            prompts=prompts,
+            platform_delivery=True,
+        )
+
+        if mode:
+            assert_reply(parts, audio=audio, text=(mode == "with_text"))
+            native.assert_awaited_once_with(BODY)
+            assert not calls
+        elif fail:
+            assert_reply(parts)
+            assert len(calls) == 1
+        else:
+            assert_reply(parts, audio=audio, text=keep_text)
+            assert len(calls) == 1
+            assert calls[0]["input"] == BODY
+            if supplement:
+                # Replyer starts before the supplement selects voice_reply; a plain
+                # explicit reply still synthesizes correctly without a leading tag.
+                assert "[mmtts:" not in prompts[0]
+            else:
+                assert "[mmtts:" in prompts[0] and calls[0]["instructions"]
+    finally:
+        await supervisor.stop()
+        await runner.cleanup()

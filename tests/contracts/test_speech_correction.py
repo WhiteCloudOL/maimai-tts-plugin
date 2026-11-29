@@ -121,7 +121,7 @@ async def test_normal_reply_repair_then_probability_conversion(serve, service):
         "before_send", "reply-1", session_id="test-stream", chat={"is_group_chat": False},
         messages=[{"segments": [{"type": "text", "data": response}]}],
     )
-    assert [part["type"] for part in result["messages"][0]["segments"]] == ["text", "voice"] and len(calls) == 1
+    assert [part["type"] for part in result["messages"][0]["segments"]] == ["text", "dict", "voice"] and len(calls) == 1
     assert bot.ctx.call_capability.await_count == 1
 
 
@@ -139,7 +139,7 @@ async def test_normal_reply_repair_to_plain_text_reaches_host_and_tts(serve, ser
         "before_send", "reply-1", session_id="test-stream", chat={"is_group_chat": False}, messages=messages,
     )
     parts = result.get("messages", messages)[0]["segments"]
-    assert [part["type"] for part in parts] == (["text", "voice"] if probability else ["text"])
+    assert [part["type"] for part in parts] == (["text", "dict", "voice"] if probability else ["text"])
     assert len(calls) == probability and bot.ctx.call_capability.await_count == 1
 
 

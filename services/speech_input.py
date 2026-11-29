@@ -1,7 +1,7 @@
 """在请求平台前校验朗读参数，并复用实际路由的语调提示。"""
 
 from pydantic import ValidationError
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import json
 import math
@@ -83,6 +83,18 @@ def speech_tool_prompt(profile: Profile, features: Features, *, query_available:
     }[features.tone_prompt_language] + json.dumps(speech_tool_parameters(profile, features), ensure_ascii=False)
 
 
+def resolve_speech_profile(
+    profile: Profile, *, voice: Optional[str] = None, speed: Optional[float] = None,
+) -> Profile:
+    """按合成顺序解析临时音色，再覆盖本轮语速。"""
+    try:
+        selected = profile.with_synthesis_overrides(voice=profile.resolve_voice_id(voice)) if voice else profile
+        selected = selected.with_selected_voice()
+        return selected.with_synthesis_overrides(speed=speed) if speed is not None else selected
+    except (ValidationError, ValueError) as exc:
+        raise TTSError(safe_validation_error(exc)) from None
+
+
 def validate_speech_arguments(
     profile: Profile, arguments: Dict[str, Any], max_text_length: int, *, strip_parentheticals: bool,
 ) -> None:
@@ -97,12 +109,7 @@ def validate_speech_arguments(
         raise TTSError("voice 必须为音色 ID 或名称字符串")
     if speed is not None and (isinstance(speed, bool) or not isinstance(speed, (int, float)) or not math.isfinite(speed)):
         raise TTSError("speed 必须为有限数字倍率")
-    try:
-        selected = profile.with_synthesis_overrides(
-            voice=profile.resolve_voice_id(voice) if voice else None, speed=speed,
-        ).with_selected_voice()
-    except (ValidationError, ValueError) as exc:
-        raise TTSError(safe_validation_error(exc)) from None
+    selected = resolve_speech_profile(profile, voice=voice, speed=speed)
     if speed is not None:
         speed_rule = parameter_schema(selected)["properties"].get("speed")
         if speed_rule is None:

@@ -15,7 +15,7 @@ import math
 from ..domain.breeze_control import parse_breeze_text
 from ..domain.intonation import parse_tone_tag
 from ..domain.models import TTSError
-from ..domain.probability_delivery import batch_text, delivery_attachments, source_key, speech_text
+from ..domain.probability_delivery import batch_text, delivery_attachments, speech_text
 from ..domain.speech_text import spoken_text_of
 from ..infrastructure.voice_codec import voice_segment
 from ..services.intonation import validate_requested_direction, validate_requested_tone
@@ -56,11 +56,11 @@ class ProbabilityVoiceState:
     """等待 Host 确定引用方式的自有语音，保留对应的干净正文。"""
 
     reply_id: str
+    stream_id: str
     text_segments: List[Dict[str, Any]]
     expires_at: float
-    source_key: str
-    keep_text: Optional[bool] = None
-    quote_keep_voice: Optional[bool] = None
+    keep_text: bool
+    quote_keep_voice: bool
 
 
 @dataclass
@@ -75,6 +75,7 @@ class ProbabilityAttachmentState:
 
 
 _DELIVERY_METADATA = "maimai_tts_probability_delivery"
+_VOICE_DELIVERY_TOKEN = "maimai_tts_voice_delivery"
 
 
 class ProbabilityMixin:
@@ -298,7 +299,7 @@ class ProbabilityMixin:
                 self._voice_reply_parameters(reply_tool_args)
             )
             if not legacy_native_voice:
-                profile = self.primary_tone_profile()
+                profile = self.primary_model_profile()
                 arguments: Dict[str, Any] = {"text": response}
                 if selected_voice is not None:
                     arguments["voice"] = selected_voice
@@ -572,17 +573,20 @@ class ProbabilityMixin:
             return {"messages": cleaned} if cleaned != messages else {}
 
         converted = deepcopy(cleaned)
+        features = self.features
         try:
             budget = max(0, state.operation_deadline - monotonic()) if (state is not None and state.operation_deadline) else 540
-            source_keys = await asyncio.wait_for(
+            await asyncio.wait_for(
                 self._convert_probability_messages(
                     converted,
                     original_texts,
+                    reply_id=reply_id,
+                    session_id=session_id,
+                    keep_text=features.tool_keep_text,
+                    quote_keep_voice=True,
                     voice=selected_voice,
                     speed=selected_speed,
-                    use_adaptive_tone=(
-                        not prompted and self.features.probability_enabled and self.features.probability_tone_enabled
-                    ),
+                    use_adaptive_tone=not prompted and features.probability_enabled,
                 ),
                 timeout=budget,
             )
@@ -596,19 +600,6 @@ class ProbabilityMixin:
         self.service.log.info(
             "已将显式语音回复交给发送链", stream_id=session_id, reply_id=reply_id, segments=len(converted)
         )
-        for index, (original, message, text_value) in enumerate(zip(cleaned, converted, original_texts, strict=True)):
-            if text_value is None:
-                continue
-            voice = next(segment for segment in message["segments"] if segment["type"] == "voice")
-            key = (session_id, voice["hash"], voice["data"])
-            self._probability_voice_states.setdefault(key, []).append(ProbabilityVoiceState(
-                reply_id=reply_id,
-                text_segments=deepcopy([segment for segment in original["segments"] if segment.get("type") == "text"]),
-                expires_at=monotonic() + 600,
-                source_key=source_keys[index],
-                keep_text=self.features.tool_keep_text,
-                quote_keep_voice=True,
-            ))
         return {"messages": converted}
 
     @ReplyExtension(
@@ -692,10 +683,17 @@ class ProbabilityMixin:
             return {"messages": cleaned} if cleaned != messages else {}
 
         converted = deepcopy(cleaned)
+        features = self.features
         try:
             # 整组消息共享有界等待；全部合成完成后才交回 Host，失败时整轮保留文字。
             budget = max(0, state.operation_deadline - monotonic()) if state.operation_deadline else 540
-            source_keys = await asyncio.wait_for(self._convert_probability_messages(converted, original_texts), timeout=budget)
+            await asyncio.wait_for(
+                self._convert_probability_messages(
+                    converted, original_texts, reply_id=reply_id, session_id=session_id,
+                    keep_text=features.probability_keep_text, quote_keep_voice=features.probability_quote_keep_text,
+                ),
+                timeout=budget,
+            )
         except (TTSError, asyncio.TimeoutError) as exc:
             error = "整轮语音合成超时" if isinstance(exc, asyncio.TimeoutError) else self._safe_error_message(exc)
             self.service.log.warning("自动语音失败，发送原文字", stream_id=session_id, reply_id=reply_id, error=error)
@@ -706,19 +704,6 @@ class ProbabilityMixin:
         self.service.log.info(
             "已将 LLM 语音回复交给发送链", stream_id=session_id, reply_id=reply_id, segments=len(converted)
         )
-        # Host 在回复扩展结束后才确定引用目标，因此在发送前按实际引用状态整理正文。
-        # 仅登记整轮成功合成的自有音频，普通指令和其他插件的发送保持独立。
-        for index, (original, message, text_value) in enumerate(zip(cleaned, converted, original_texts, strict=True)):
-            if text_value is None:
-                continue
-            voice = next(segment for segment in message["segments"] if segment["type"] == "voice")
-            key = (session_id, voice["hash"], voice["data"])
-            self._probability_voice_states.setdefault(key, []).append(ProbabilityVoiceState(
-                reply_id=reply_id,
-                text_segments=deepcopy([segment for segment in original["segments"] if segment.get("type") == "text"]),
-                expires_at=monotonic() + 600,
-                source_key=source_keys[index],
-            ))
         return {"messages": converted}
 
     @HookHandler(
@@ -735,32 +720,30 @@ class ProbabilityMixin:
         if not isinstance(message, dict) or not isinstance(message.get("raw_message"), list):
             return {"action": "continue"}
         segments = message["raw_message"]
+        marker = next((
+            segment for segment in segments
+            if isinstance(segment, dict) and segment.get("type") == "dict"
+            and isinstance(segment.get("data"), dict) and _VOICE_DELIVERY_TOKEN in segment["data"]
+        ), None)
+        if marker is None:
+            return {"action": "continue"}
+        segments = [segment for segment in segments if segment is not marker]
+        token = marker["data"][_VOICE_DELIVERY_TOKEN]
+        stream_id = message.get("session_id")
         voices = [segment for segment in segments if isinstance(segment, dict) and segment.get("type") == "voice"]
-        if len(voices) != 1:
-            return {"action": "continue"}
-        voice = voices[0]
-        key = (message.get("session_id"), voice.get("hash"), voice.get("data"))
-        if not all(isinstance(value, str) for value in key):
-            return {"action": "continue"}
-        if key not in self._probability_voice_states:
-            return {"action": "continue"}
-        incoming = await asyncio.to_thread(source_key, segments)
         self._remove_expired_probability_states()
-        pending = self._probability_voice_states.get(key)
-        if not pending:
-            return {"action": "continue"}
-        index = next((index for index, state in enumerate(pending) if state.source_key == incoming), None)
-        if index is None:
-            return {"action": "continue"}
-        state = pending.pop(index)
-        if not pending:
-            del self._probability_voice_states[key]
+        state = self._probability_voice_states.get(token) if isinstance(token, str) else None
+        if state is None or state.stream_id != stream_id or len(voices) != 1:
+            return {"action": "continue", "modified_kwargs": dict(
+                kwargs, message=dict(message, raw_message=segments), set_reply=set_reply,
+            )}
+        del self._probability_voice_states[token]
+        voice = voices[0]
         quoted = set_reply or any(
             isinstance(segment, dict) and segment.get("type") == "reply" for segment in segments
         )
-        quote_keep_voice = self.features.probability_quote_keep_text if state.quote_keep_voice is None else state.quote_keep_voice
-        keep_text = self.features.probability_keep_text if state.keep_text is None else state.keep_text
-        keep_voice = not quoted or quote_keep_voice
+        keep_text = state.keep_text
+        keep_voice = not quoted or state.quote_keep_voice
         if not keep_voice:
             # 自动引用与 quote_previous 由宿主稍后判定，沿用原来只发送引用正文的处理。
             arranged = [deepcopy(segment) for segment in segments if segment is not voice]
@@ -785,7 +768,7 @@ class ProbabilityMixin:
         # 自有音频状态已消费，附件与正文独立发送不会再次转换；语音保持宿主原始发送上下文。
         for batch in before:
             await self._send_tts_message(
-                batch, key[0], batch_text(batch),
+                batch, state.stream_id, batch_text(batch),
                 storage_message=kwargs.get("storage_message", True),
                 show_log=kwargs.get("show_log", True),
             )
@@ -799,12 +782,12 @@ class ProbabilityMixin:
             info["additional_config"] = additional
             updated["message_info"] = info
             self._probability_attachment_states[token] = ProbabilityAttachmentState(
-                key[0], after, monotonic() + 600,
+                state.stream_id, after, monotonic() + 600,
                 kwargs.get("storage_message", True), kwargs.get("show_log", True),
             )
         # reply_to 仍是 QQ 官方被动回复的发送上下文；原语音的目标和路由字段沿用宿主消息。
         self.service.log.debug(
-            "已整理概率语音回复", stream_id=key[0], reply_id=state.reply_id,
+            "已整理语音回复", stream_id=state.stream_id, reply_id=state.reply_id,
             mode="text_and_voice" if quoted or keep_text else "voice_only",
         )
         return {"action": "continue", "modified_kwargs": dict(kwargs, message=updated, set_reply=False)}
@@ -841,12 +824,15 @@ class ProbabilityMixin:
         messages: List[Dict[str, Any]],
         original_texts: List[Optional[str]],
         *,
+        reply_id: str,
+        session_id: str,
+        keep_text: bool,
+        quote_keep_voice: bool,
         voice: Optional[str] = None,
         speed: Optional[float] = None,
         use_adaptive_tone: bool = True,
-    ) -> Dict[int, str]:
-        """合成目标正文并计算附件身份，全部完成后由调用方一次登记发送状态。"""
-        source_keys: Dict[int, str] = {}
+    ) -> None:
+        """整轮合成完成后，为每个语音段登记独立的投递设置。"""
         adapter = None
         config = self.store.config
         features = config.feature
@@ -858,7 +844,7 @@ class ProbabilityMixin:
             )
             source_text = "\n".join(originals) if features.strip_stage_directions else ""
             adapter = ProbabilityToneAdapter(self.ctx, features, joined_spoken, self.service.log, source_text=source_text)
-        for index, (message, original) in enumerate(zip(messages, original_texts, strict=True)):
+        for message, original in zip(messages, original_texts, strict=True):
             if original is None:
                 continue
             audio = await self._synthesize_audio(
@@ -867,10 +853,24 @@ class ProbabilityMixin:
             # voice 的 data 是已知朗读正文，二进制由独立字段传递；Host 据此记录语音内容。
             display_text = audio.display_text if audio.display_text is not None else parse_tone_tag(original).text
             segment = await asyncio.to_thread(voice_segment, audio, display_text)
-            source_keys[index] = await asyncio.to_thread(source_key, message["segments"])
             # 正文暂留在宿主分段中，供宿主决定首段引用；发送 Hook 再拆为独立文字与语音。
             message["segments"].append(segment)
-        return source_keys
+        expires_at = monotonic() + 600
+        for message, original in zip(messages, original_texts, strict=True):
+            if original is None:
+                continue
+            segments = message["segments"]
+            token = uuid4().hex
+            # dict 组件经宿主序列化传递，发送 Hook 消费令牌；缓存音频与朗读正文保持原样。
+            segments.insert(-1, {"type": "dict", "data": {_VOICE_DELIVERY_TOKEN: token}})
+            self._probability_voice_states[token] = ProbabilityVoiceState(
+                reply_id=reply_id,
+                stream_id=session_id,
+                text_segments=deepcopy([segment for segment in segments if segment.get("type") == "text"]),
+                expires_at=expires_at,
+                keep_text=keep_text,
+                quote_keep_voice=quote_keep_voice,
+            )
 
     @staticmethod
     def _extract_probability_text(segments: Any) -> Optional[str]:
@@ -954,12 +954,9 @@ class ProbabilityMixin:
         expired_attachments = [key for key, value in self._probability_attachment_states.items() if value.expires_at <= now]
         for key in expired_attachments:
             del self._probability_attachment_states[key]
-        for key, states in list(self._probability_voice_states.items()):
-            active = [state for state in states if state.expires_at > now]
-            if active:
-                self._probability_voice_states[key] = active
-            else:
-                del self._probability_voice_states[key]
+        expired_voices = [key for key, state in self._probability_voice_states.items() if state.expires_at <= now]
+        for key in expired_voices:
+            del self._probability_voice_states[key]
 
     def _invalidate_probability_decisions(self) -> None:
         # 配置保存后停用旧判定，但保留本轮标记识别状态，直到发送扩展清理正文。
