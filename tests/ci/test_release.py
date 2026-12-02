@@ -28,6 +28,7 @@ def workspace(tmp_path, monkeypatch):
         Path("LICENSE"),
         Path("assets/icon.svg"),
         Path("assets/voice_presets.json"),
+        Path("assets/volcengine_seed3_voices.json"),
         Path("assets/breeze_audio_tags.json"),
     ):
         path.parent.mkdir(parents=True, exist_ok=True)

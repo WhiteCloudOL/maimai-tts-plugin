@@ -14,6 +14,7 @@ from ..domain.intonation import tone_capability, tone_choices
 from ..domain.minimax import OLD_MODEL_LANGUAGES, emotions
 from ..domain.models import Profile, ProviderOptions
 from ..domain.style import supports_style
+from ..domain.volcengine import SAMPLE_RATES, SEED3_FORMATS, SEED3_MODEL, SEED3_UNUSED_OPTIONS
 from .models import APIError
 
 
@@ -34,7 +35,8 @@ OPTION_FIELDS = {
     "siliconflow": {"sample_rate", "gain", "reference_enabled", "reference_source", "reference_file", "reference_url", "reference_text"},
     "volcengine": {"sample_rate", "resource_id", "volc_loudness_rate", "volc_bit_rate", "volc_instruction_mode", "volc_pitch",
                    "volc_language", "volc_dialect", "volc_silence_duration", "volc_tone_fidelity", "volc_emotion",
-                   "volc_emotion_scale", "aigc_watermark", "latex_read", "pronunciation_tone", "enable_ssml"},
+                   "volc_emotion_scale", "aigc_watermark", "latex_read", "pronunciation_tone", "enable_ssml",
+                   "volc_text_normalization", "volc_dialect_boost"},
     "breeze": {"breeze_language_code", "breeze_guidance_scale", "breeze_volume", "breeze_speaker_boost", "breeze_transport",
                "seed", "breeze_mode", "reference_source", "reference_file", "reference_url", "reference_text", *CPP_PARAMETERS},
     "mimo": {"optimize_text_preview", "reference_source", "reference_file", "reference_url"},
@@ -131,12 +133,17 @@ def parameter_schema(profile: Profile) -> Dict[str, Any]:
     if profile.kind == "volcengine":
         if profile.response_format not in {"mp3", "opus"}:
             names.discard("volc_bit_rate")
-        if profile.options.resource_id != "seed-icl-2.0":
-            names -= {"volc_tone_fidelity", "volc_instruction_mode"}
-        if not supports_style(profile.kind, profile.model, profile.voice, profile.options.resource_id):
-            names.discard("volc_instruction_mode")
-        if not profile.options.volc_emotion:
-            names.discard("volc_emotion_scale")
+        if profile.model == SEED3_MODEL:
+            names -= SEED3_UNUSED_OPTIONS
+            formats = list(SEED3_FORMATS)
+        else:
+            names -= {"volc_text_normalization", "volc_dialect_boost"}
+            if profile.options.resource_id != "seed-icl-2.0":
+                names -= {"volc_tone_fidelity", "volc_instruction_mode"}
+            if not supports_style(profile.kind, profile.model, profile.voice, profile.options.resource_id):
+                names.discard("volc_instruction_mode")
+            if not profile.options.volc_emotion:
+                names.discard("volc_emotion_scale")
     properties = {name: deepcopy(source["properties"][name]) for name in sorted(names)}
     option_values = profile.options.model_dump()
     for name, value in properties.items():
@@ -147,10 +154,14 @@ def parameter_schema(profile: Profile) -> Dict[str, Any]:
             "cosyvoice": {8000, 12000, 16000, 24000, 48000} if profile.response_format == "opus" else SPEECH_RATES,
             "qwen": {8000, 12000, 16000, 24000, 48000} if profile.response_format == "opus" else SPEECH_RATES,
             "minimax": MINIMAX_RATES, "bailian_minimax": MINIMAX_RATES,
-            "volcengine": {48000} if profile.response_format == "opus" else {8000, 16000, 22050, 24000, 32000, 44100, 48000},
+            "volcengine": {48000} if profile.response_format == "opus" else SAMPLE_RATES,
             "siliconflow": {"mp3": {32000, 44100}, "opus": {48000}, "wav": {8000, 16000, 24000, 32000, 44100}, "pcm": {8000, 16000, 24000, 32000, 44100}}.get(profile.response_format, set()),
         }
         properties["sample_rate"]["enum"] = sorted(rates[profile.kind])
+    if "volc_bit_rate" in properties and profile.model == SEED3_MODEL:
+        properties["volc_bit_rate"]["enum"] = (
+            [0, 64000] if profile.response_format == "mp3" and profile.options.sample_rate == 8000 else [0, 64000, 160000]
+        )
     if "language_boost" in properties:
         properties["language_boost"]["enum"] = sorted(set(MINIMAX_LANGUAGES) - (
             OLD_MODEL_LANGUAGES if profile.kind == "minimax" and profile.model.startswith(("speech-01-", "speech-02-")) else set()

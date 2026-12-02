@@ -10,7 +10,7 @@ from .models import Profile, TTSError
 from .bailian import instruction_length
 from .breeze_control import event_tags
 from .style import supports_style
-from .volcengine import cot_text
+from .volcengine import SEED3_MODEL, cot_text
 from .prompts import DEFAULT_PROMPTS, has_variable, render_prompt
 
 
@@ -68,7 +68,7 @@ def direction_limit(profile: Profile) -> int:
         return max(0, min(200, 100 - instruction_length(profile.instructions) - separator))
     if profile.kind in {"openai", "compatible"}:
         return max(0, min(200, 4096 - len(profile.instructions) - separator))
-    if profile.kind == "volcengine" and profile.options.volc_instruction_mode == "cot":
+    if profile.kind == "volcengine" and profile.model != SEED3_MODEL and profile.options.volc_instruction_mode == "cot":
         # 正文中的 & 等字符会转义为最多 5 字符，须为一个完整实体预留空间。
         return max(
             0, min(200, 64 - len('<cot text=""></cot>') - len(escape(profile.instructions, quote=True)) - separator - 5)
@@ -85,7 +85,7 @@ def validate_direction(profile: Profile, direction: str) -> None:
     instructions = "\n".join(value for value in (profile.instructions, direction) if value)
     if profile.kind == "cosyvoice" and instruction_length(instructions) > 100:
         raise TTSError("CosyVoice 风格与自由语气合计上限 100 字符，汉字计 2，其余计 1")
-    if profile.kind == "volcengine" and profile.options.volc_instruction_mode == "cot":
+    if profile.kind == "volcengine" and profile.model != SEED3_MODEL and profile.options.volc_instruction_mode == "cot":
         try:
             cot_text("a", instructions)
         except ValueError as exc:

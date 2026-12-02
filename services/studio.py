@@ -15,6 +15,7 @@ from ..domain.voice_catalog import get_catalog_payload
 from ..domain.intonation import TONE_DIRECTIONS, TONE_LABELS, TONE_RULES
 from ..domain.models import Audio, RouteTarget, StudioConfig, TTSError, safe_validation_error, validate_url
 from ..domain.prompts import prompt_catalog
+from ..domain.volcengine import SEED3_MODEL
 from .tts import TTSService
 from ..infrastructure.storage import ConfigStore
 from ..infrastructure.diagnostics import trace_scope
@@ -206,6 +207,10 @@ class Studio:
             raise TTSError("请先选择服务商")
         if model_id:
             profile = profile.for_model(model_id)
+        if profile.kind == "volcengine" and profile.model == SEED3_MODEL and operation in {
+            "clone", "clone_status", "design", "voice_preview",
+        }:
+            raise TTSError("请在豆包语音控制台管理 3.0 音色，再导入插件的 3.0 模型")
         provider = self.service.provider(profile)
         if operation == "voice_info":
             if not voice_id or len(voice_id) > 500:

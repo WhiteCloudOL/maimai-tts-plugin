@@ -8,7 +8,7 @@ import re
 from .prompts import DEFAULT_PROMPTS, has_variable, render_prompt
 from .siliconflow import COSYVOICE2_MODEL, RECOMMENDED_INSTRUCTION_LENGTH, SHORT_TONE_DIRECTIONS
 from .bailian import instruction_length
-from .volcengine import cot_text
+from .volcengine import SEED3_MODEL, cot_text
 
 
 TONE_LABELS = {
@@ -167,6 +167,13 @@ TONE_RULES: List[Dict[str, Any]] = [
     },
     {
         "kind": "volcengine",
+        "model_pattern": re.escape(SEED3_MODEL),
+        "protocol": "instructions",
+        "tones": COMMON,
+        "note": "豆包语音 3.0 通过语音指令控制整段表达，使用 3.0 专属音色。",
+    },
+    {
+        "kind": "volcengine",
         "model_pattern": r"(?:seed-tts-2\.0(?:-expressive)?)?",
         "resource_id": "seed-icl-2.0",
         "protocol": "instructions",
@@ -260,7 +267,7 @@ def validate_tone_settings(
             raise ValueError("CosyVoice 风格与语调指令合计上限 100 字符，汉字计 2，其余计 1")
         if kind in {"openai", "compatible"} and len(combined) > 4096:
             raise ValueError("风格与语调指令合计上限 4096 字符")
-        if kind == "volcengine" and instruction_mode == "cot":
+        if kind == "volcengine" and model != SEED3_MODEL and instruction_mode == "cot":
             cot_text("&", combined)
 
 

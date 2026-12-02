@@ -20,7 +20,7 @@ from .bailian import MINIMAX_LANGUAGES, MINIMAX_RATES, QWEN_AUDIO_MODELS, SPEECH
 from .compatibility import CompatibilityOptions, template_variables
 from .minimax import FORMATS as MINIMAX_FORMATS, OLD_MODEL_LANGUAGES, emotions as minimax_emotions
 from .breeze import LANGUAGES as BREEZE_LANGUAGES
-from .volcengine import CLONE_LANGUAGES, supports_instructions
+from .volcengine import CLONE_LANGUAGES, SAMPLE_RATES, SEED3_FORMATS, SEED3_MODEL, supports_instructions, voice_compatible
 from .prompts import PromptKind, PromptLanguage, validate_prompt
 
 ProviderKind = Literal[
@@ -164,6 +164,8 @@ class ProviderOptions(Model):
     volc_tone_fidelity: bool = False
     volc_emotion: str = Field(default="", max_length=40)
     volc_emotion_scale: int = Field(default=4, ge=1, le=5)
+    volc_text_normalization: bool = True
+    volc_dialect_boost: bool = False
     volc_design_image_url: str = Field(default="", max_length=2000)
     volc_clone_demo_text: str = Field(default="", max_length=300)
     volc_clone_denoise: bool = False
@@ -384,6 +386,7 @@ class Profile(Model):
             instruction_mode=current_options.volc_instruction_mode,
         )
         if self.kind == "volcengine":
+            self.validate_volc_voice(self.model, self.voice)
             if active_instructions and not supports_instructions(self.model, resource_id):
                 raise ValueError("当前火山资源或模型不支持语音指令，ICL 2.0 请使用 expressive 效果版本")
             if self.options.clone_language not in CLONE_LANGUAGES:
@@ -401,6 +404,22 @@ class Profile(Model):
         if len(keys) != len(set(keys)):
             raise ValueError("同一模型下的音色 ID 需要保持唯一")
         for item in self.models:
+            if self.kind == "volcengine":
+                self.validate_volc_voice(item.id, item.voice)
+                if item.id == SEED3_MODEL and (item.parameters is not None or not resolved or item.id == self.model):
+                    settings = self if resolved and item.id == self.model else item.parameters or self
+                    opts = settings.options
+                    if settings.response_format not in SEED3_FORMATS:
+                        raise ValueError("豆包语音 3.0 支持 MP3、PCM 和 Opus")
+                    if settings.response_format == "opus" and opts.sample_rate != 48000:
+                        raise ValueError("火山引擎 Opus 仅支持 48000 Hz")
+                    if opts.sample_rate not in SAMPLE_RATES:
+                        raise ValueError("请选择火山引擎支持的采样率")
+                    if opts.volc_bit_rate and (
+                        opts.volc_bit_rate not in {64000, 160000} or settings.response_format == "pcm"
+                        or (settings.response_format == "mp3" and opts.sample_rate == 8000 and opts.volc_bit_rate != 64000)
+                    ):
+                        raise ValueError("豆包语音 3.0 的 MP3 / Opus 码率可选 64000 或 160000 bps，8 kHz MP3 仅支持 64000 bps")
             if item.parameters is not None:
                 parameters = item.parameters
                 voice_settings = self.voice_for_model(item.voice, item.id)
@@ -449,6 +468,8 @@ class Profile(Model):
             if value:
                 validate_url(value)
         for voice in self.voices:
+            if self.kind == "volcengine" and not voice_compatible(voice.model, voice.id, voice.model, voice.resource_id or ""):
+                raise ValueError("火山音色需要收藏到对应版本，豆包语音 3.0 音色无需绑定旧版资源")
             if voice.tone is not None:
                 model = next((m for m in self.models if m.id == (voice.model or self.model)), None)
                 parameters = model.parameters if model is not None else None
@@ -553,10 +574,10 @@ class Profile(Model):
                 raise ValueError("录音校验文本请填写实际说出的文字")
         if self.kind == "volcengine" and not 0.5 <= self.speed <= 2:
             raise ValueError("火山引擎语速范围为 0.5–2")
-        if self.kind == "volcengine":
+        if self.kind == "volcengine" and self.model != SEED3_MODEL:
             if self.response_format == "opus" and self.options.sample_rate != 48000:
                 raise ValueError("火山引擎 Opus 仅支持 48000 Hz")
-            if self.options.sample_rate not in {8000, 16000, 22050, 24000, 32000, 44100, 48000}:
+            if self.options.sample_rate not in SAMPLE_RATES:
                 raise ValueError("请选择火山引擎支持的采样率")
             if self.options.volc_bit_rate and self.response_format not in {"mp3", "opus"}:
                 raise ValueError("火山引擎比特率设置适用于 MP3 / Opus")
@@ -647,13 +668,27 @@ class Profile(Model):
         selected: Dict[str, Voice] = {}
         for scope in ("", target):
             for voice in self.voices:
-                if voice.model == scope:
+                if voice.model == scope and (
+                    self.kind != "volcengine" or voice_compatible(target, voice.id, voice.model, voice.resource_id or "")
+                ):
                     selected[voice.id] = voice
         return list(selected.values())
 
     def voice_for_model(self, voice_id: str, model_id: Optional[str] = None) -> Optional[Voice]:
         """按音色 ID 读取当前模型生效的收藏配置。"""
         return next((voice for voice in self.voices_for_model(model_id) if voice.id == voice_id), None)
+
+    def validate_volc_voice(self, model: str, voice_id: str) -> None:
+        if not voice_id:
+            return
+        selected = self.voice_for_model(voice_id, model)
+        scope = selected.model if selected else ""
+        if model != SEED3_MODEL and selected is None and any(
+            voice.id == voice_id and voice.model == SEED3_MODEL for voice in self.voices
+        ):
+            scope = SEED3_MODEL
+        if not voice_compatible(model, voice_id, scope):
+            raise ValueError("火山音色与模型版本不匹配，请选择对应版本的公版或已收藏账号音色")
 
     def resolve_voice_id(self, value: str) -> str:
         voices = self.voices_for_model()
@@ -835,6 +870,8 @@ class StudioConfig(Model):
             profile = profiles[target.provider_id]
             if target.model_id and target.model_id not in {item.id for item in profile.models}:
                 raise ValueError("路由中的模型需要存在于对应服务商的模型库，请先调整整体路由")
+            if profile.kind == "volcengine" and target.voice:
+                profile.validate_volc_voice(target.model_id or profile.model, target.voice)
         if self.fallbacks and self.primary is None:
             raise ValueError("请先选择首选路由")
         return self

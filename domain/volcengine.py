@@ -2,6 +2,7 @@
 
 from html import escape
 from typing import List
+from urllib.parse import urlsplit, urlunsplit
 
 import re
 
@@ -11,6 +12,17 @@ CLONE_RESOURCES = ["seed-icl-2.0", "seed-icl-1.0", "seed-icl-1.0-concurr"]
 RESOURCES = TTS_RESOURCES + CLONE_RESOURCES
 STANDARD_MODEL = "seed-tts-2.0-standard"
 EXPRESSIVE_MODEL = "seed-tts-2.0-expressive"
+SEED3_MODEL = "doubao-seed-tts-3.0"
+SEED3_BASE_URL = "https://voice.cn-beijing.volces.com/api/v3"
+SEED3_DOCS = "https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-http-streaming?lang=zh"
+SEED3_VOICE_DOCS = "https://docs.volcengine.com/docs/doubao-voice/voice-list-3-0-1?lang=zh"
+SEED3_FORMATS = ["mp3", "pcm", "opus"]
+SAMPLE_RATES = {8000, 16000, 22050, 24000, 32000, 44100, 48000}
+SEED3_PUBLIC_VOICE = r"multi_[a-zA-Z0-9_-]+_v3_uranus_bigtts"
+SEED3_UNUSED_OPTIONS = {
+    "resource_id", "app_id", "volc_instruction_mode", "volc_dialect", "volc_tone_fidelity",
+    "volc_emotion", "volc_emotion_scale",
+}
 CLONE_LANGUAGE_NAMES = {
     0: "中文", 1: "英文", 2: "日语", 3: "西班牙语", 4: "印尼语", 5: "葡萄牙语",
     6: "德语", 7: "法语", 8: "韩语", 9: "意大利语", 10: "泰语", 11: "越南语",
@@ -34,9 +46,41 @@ def synthesis_model(model: str, resource: str, instructions: str) -> str:
 
 
 def supports_instructions(model: str, resource: str) -> bool:
-    return resource == "seed-tts-2.0" or (
+    return model == SEED3_MODEL or resource == "seed-tts-2.0" or (
         resource == "seed-icl-2.0" and synthesis_model(model, resource, "instructions") == EXPRESSIVE_MODEL
     )
+
+
+def voice_compatible(model: str, voice: str, scope: str = "", resource: str = "") -> bool:
+    """公版音色按 ID 区分版本，账号音色按明确的 3.0 收藏归属区分。"""
+    public_seed3 = re.fullmatch(SEED3_PUBLIC_VOICE, voice) is not None
+    if model != SEED3_MODEL:
+        return not public_seed3 and scope != SEED3_MODEL
+    if not voice:
+        return True
+    if resource or (scope and scope != SEED3_MODEL):
+        return False
+    if public_seed3:
+        return True
+    # 新旧账号音色 ID 的命名可能相同；账号音色需导入到 3.0 模型下。
+    return scope == SEED3_MODEL and (
+        re.fullmatch(r"S_[A-Za-z0-9_-]+", voice) is not None
+        or (
+            re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{6,254}[A-Za-z0-9]", voice) is not None
+            and not RESERVED_SPEAKER.search(voice)
+        )
+    )
+
+
+def seed3_base_url(base_url: str, endpoint: str) -> str:
+    """从模型或平台地址取出 3.0 的 API 根路径。"""
+    parsed = urlsplit(base_url or endpoint)
+    if not parsed.netloc or parsed.hostname == "openspeech.bytedance.com":
+        return SEED3_BASE_URL
+    path = parsed.path.rstrip("/")
+    if not base_url:
+        path = path.removesuffix("/tts/unidirectional").split("/text-to-speech/", 1)[0]
+    return urlunsplit(parsed._replace(path=path or "/api/v3"))
 
 
 def cot_text(text: str, instructions: str) -> str:

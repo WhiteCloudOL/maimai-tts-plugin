@@ -12,7 +12,10 @@ from .breeze import (
     LOCAL_BASE_URL as BREEZE_LOCAL_URL,
     MODELS as BREEZE_MODELS,
 )
-from .volcengine import CLONE_LANGUAGE_NAMES, CLONE_RESOURCES, RESOURCES
+from .volcengine import (
+    CLONE_LANGUAGE_NAMES, CLONE_RESOURCES, RESOURCES, SEED3_BASE_URL, SEED3_DOCS, SEED3_FORMATS,
+    SEED3_MODEL, SEED3_PUBLIC_VOICE, SEED3_VOICE_DOCS,
+)
 
 
 OPENAI_MODELS = ["gpt-4o-mini-tts", "gpt-4o-mini-tts-2025-12-15", "gpt-4o-mini-tts-2025-03-20", "tts-1", "tts-1-hd"]
@@ -278,7 +281,7 @@ CATALOG: Dict[str, Dict[str, Any]] = {
     },
     "volcengine": {
         "name": "火山引擎",
-        "tone_hint": "公版 TTS 2.0 使用语音指令；ICL 2.0 的 expressive 支持语音指令和 COT。音色可单独绑定资源。",
+        "tone_hint": "TTS 3.0 与公版 2.0 支持整段语音指令；ICL 2.0 expressive 另支持 COT。",
         "tag": "豆包语音",
         "mark": "DB",
         "color": "#bc7965",
@@ -286,7 +289,9 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         "base_url": "https://openspeech.bytedance.com/api/v3",
         "model": "seed-tts-2.0",
         "voice": "zh_female_vv_uranus_bigtts",
-        "models": ["seed-tts-2.0", "seed-tts-2.0-standard", "seed-tts-2.0-expressive"],
+        "models": ["seed-tts-2.0", "seed-tts-2.0-standard", "seed-tts-2.0-expressive", SEED3_MODEL],
+        "seed3": {"model": SEED3_MODEL, "base_url": SEED3_BASE_URL, "docs": SEED3_DOCS,
+                  "voice_docs": SEED3_VOICE_DOCS, "formats": SEED3_FORMATS, "public_voice_pattern": SEED3_PUBLIC_VOICE},
         "design_models": ["seed-tts-2.0", "seed-tts-2.0-standard", "seed-tts-2.0-expressive"],
         "resources": RESOURCES,
         "clone_resources": CLONE_RESOURCES,
@@ -297,7 +302,7 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         "voices_url": "",
         "clone_url": "https://openspeech.bytedance.com/api/v3/tts/voice_clone",
         "note": (
-            "V3 HTTP 单向流式协议；支持 API Key 或 App ID + Access Token，提供音色克隆、文字/图片音色设计和状态查询。"
+            "豆包语音 3.0 使用 API Key、专属音色与 JSONL 流式合成；2.0 / 1.0 沿用各自的音色资源和管理接口。"
         ),
         "docs": "https://docs.volcengine.com/docs/doubao-voice/unidirectional-streaming-text-to-speech-http?lang=zh",
     },

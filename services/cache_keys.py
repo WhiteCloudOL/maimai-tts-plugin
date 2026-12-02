@@ -11,6 +11,7 @@ from ..domain.compatibility import template_variables
 from ..domain.breeze import CPP_PARAMETERS
 from ..domain.breeze_control import boundary_pauses
 from ..domain.models import Profile
+from ..domain.volcengine import SEED3_MODEL, SEED3_UNUSED_OPTIONS, seed3_base_url
 
 
 class CacheKeys:
@@ -98,6 +99,12 @@ class CacheKeys:
             management.update(key for key in values["options"] if key.startswith("reference_"))
         if profile.kind != "breeze" or options.breeze_api_mode == "cloud":
             management.update(CPP_PARAMETERS)
+        if profile.kind == "volcengine" and profile.model == SEED3_MODEL:
+            values["base_url"] = seed3_base_url(profile.base_url, profile.endpoint)
+            values.pop("endpoint", None)
+            management.update(SEED3_UNUSED_OPTIONS)
+            if not profile.instructions:
+                management.add("volc_dialect_boost")
         for key in management:
             values["options"].pop(key, None)
         return self.digest({"profile": values, "text": text})

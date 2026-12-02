@@ -8,6 +8,7 @@ from typing import Any, Dict, Tuple
 import json
 
 from .catalog import CATALOG
+from .volcengine import SEED3_MODEL
 
 
 @lru_cache(maxsize=1)
@@ -15,7 +16,12 @@ def get_catalog() -> Dict[str, Dict[str, Any]]:
     # 由工作台在工作线程首次读取，后续复用只读的资源目录快照。
     path = Path(__file__).resolve().parents[1] / "assets" / "voice_presets.json"
     data = json.loads(path.read_text(encoding="utf-8"))
+    seed3 = json.loads(
+        path.with_name("volcengine_seed3_voices.json").read_text(encoding="utf-8")
+    )
+    data["models"]["volcengine"][SEED3_MODEL] = seed3["voices"]
     catalog = deepcopy(CATALOG)
+    catalog["volcengine"]["seed3"]["voice_verified_on"] = seed3["verified_on"]
     # 两个接入平台使用同一组 MiniMax 官方系统音色，模型和账号配置仍独立。
     data["models"]["minimax"] = data["models"]["bailian_minimax"]
     data["sources"]["minimax"] = data["sources"]["bailian_minimax"]
@@ -24,7 +30,7 @@ def get_catalog() -> Dict[str, Dict[str, Any]]:
         item["voice_details"] = {}
         item.setdefault("model_voices", {})
         for model, voices in models.items():
-            targets = [*item["models"], ""] if model == "*" else [model]
+            targets = [name for name in [*item["models"], ""] if name not in models] if model == "*" else [model]
             for target in targets:
                 item["model_voices"][target] = list(voices)
                 item["voice_details"][target] = voices

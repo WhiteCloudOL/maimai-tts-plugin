@@ -19,6 +19,7 @@ from ..domain.speech_text import spoken_text_of
 from ..api.models import API_TIMEOUT_SECONDS, API_VERSION, APIError, APIRequest, AudioRead, AudioSend, DescriptionQuery, JobQuery, VoicesQuery
 from ..api.parameters import apply_parameters, parameter_schema, public_profile
 from ..domain.voice_catalog import get_catalog
+from ..domain.volcengine import SEED3_MODEL
 from ..infrastructure.api_runtime import APIAudioStore, APIJobs
 from ..infrastructure.diagnostics import trace_scope
 from ..infrastructure.storage import ConfigStore
@@ -257,7 +258,8 @@ class PluginAPIService:
             breeze_requests(profile, apply_breeze_events(spoken, events), tagged.tone, direction=tagged.direction)
         else:
             effective, _ = apply_tone(profile, tagged.tone, direction=tagged.direction)
-            if (effective.kind == "volcengine" and effective.instructions and effective.options.enable_ssml
+            if (effective.kind == "volcengine" and effective.model != SEED3_MODEL
+                    and effective.instructions and effective.options.enable_ssml
                     and effective.options.volc_instruction_mode == "cot"):
                 raise APIError("INVALID_PARAMETER", "SSML 与 COT 请分别启用")
         return text, events

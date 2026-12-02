@@ -2090,6 +2090,8 @@
         volc_tone_fidelity: false,
         volc_emotion: "",
         volc_emotion_scale: 4,
+        volc_text_normalization: true,
+        volc_dialect_boost: false,
         volc_design_image_url: "",
         volc_clone_demo_text: "",
         volc_clone_denoise: false,
@@ -2599,6 +2601,9 @@
       function modelPresets(p) {
         return isBreezeLocal(p) ? ["breeze-tts-2"] : preset(p).models;
       }
+      function isVolcSeed3(p, model = p.model) {
+        return p.kind === "volcengine" && model === preset(p).seed3?.model;
+      }
       function breezeLanguages(p, automatic = true) {
         return [...(automatic ? [["", "自动识别"]] : []), ...preset(p).languages.map((code) => [code, code === "zh" ? "中文 · zh" : code === "en" ? "English · en" : code])];
       }
@@ -2621,6 +2626,7 @@
         return (preset(p).design_models || []).includes(p.model);
       }
       function modelFormats(p) {
+        if (isVolcSeed3(p)) return preset(p).seed3.formats;
         if (isBreezeLocal(p)) return ["wav"];
         if (isBreezeCloud(p) && p.options.breeze_transport === "stream") return ["wav", "mp3", "pcm"];
         return p.kind === "qwen" && !isQwenAudio(p)
@@ -2659,6 +2665,15 @@
           clone = id.includes("voiceclone") || id.startsWith("qwen3-tts-vc-"),
           design = id.includes("voicedesign"),
           modelVoices = presetVoices({ ...p, model: id });
+        if (isVolcSeed3(p, id)) {
+          return {
+            id, name, voice: modelVoices[0] || "", endpoint: "", base_url: cat.seed3.base_url,
+            parameters: {
+              response_format: "mp3", speed: 1, instructions: "", tone: emptyTone(),
+              options: { ...structuredClone(defaults), sample_rate: 24000 },
+            },
+          };
+        }
         let endpoint = p.base_url ? "" : p.endpoint;
         if (p.kind === "qwen" && !p.base_url) {
           endpoint = id.includes("realtime")
@@ -2774,7 +2789,7 @@
       });
       function savedModelVoices(p, model = p.model) {
         const voices = new Map();
-        for (const scope of ["", model]) {
+        for (const scope of isVolcSeed3(p, model) ? [model] : ["", model]) {
           for (const voice of p.voices) {
             if ((voice.model || "") === scope) voices.set(voice.id, voice);
           }
@@ -2989,13 +3004,14 @@
         state.formScope = "";
       }
       function modelPreviewVoiceField(p) {
-        if (!isBreezeCloud(p)) return "";
+        if (!isBreezeCloud(p) && !isVolcSeed3(p)) return "";
         return selectField("voice", "模型默认音色（用于试听）", p.voice,
-          [["", "请选择已收藏音色"], ...voiceCandidates(p).map((v) => [v.id, `${v.name} · ${v.id}`])],
-          "试听使用此处音色；整体路由单独指定音色时，聊天使用路由选择。") +
+          [["", isVolcSeed3(p) ? "请选择 3.0 音色" : "请选择已收藏音色"], ...voiceCandidates(p).map((v) => [v.id, `${v.name} · ${v.id}`])],
+          "模型试听使用此处音色。聊天语音优先使用整体路由指定的音色。") +
           `<p class="muted wide mono" id="model-preview-voice-id">试听 voice_id：${h(p.voice || "请先在音色与克隆中导入或创建音色")}</p>`;
       }
       function voiceCategories(p) {
+        if (isVolcSeed3(p)) return [["preset", "3.0 预设音色"], ["custom", "导入 3.0 音色"]];
         if (isBreezeLocal(p)) return [["account", "服务端音色"], ["custom", "自定义音色 ID"], ["clone", "参考音色"], ["design", "声音设计"]];
         if (isBreezeLocal(p)) return [["clone", "参考音色"], ["design", "声音设计"]];
         if (isBreezeCloud(p)) return [["account", "音色目录"], ["custom", "导入音色 ID"], ["clone", "音色克隆"], ["design", "声音设计"]];
@@ -3191,12 +3207,15 @@
         };
       }
       function voiceResource(p) {
+        if (isVolcSeed3(p)) return "";
         const editor = state.voiceEditor;
         if (p.kind === "volcengine" && editor && isAccountClone())
           return editor.options.clone_resource_id;
         return editor?.voice.resource_id || p.options.resource_id;
       }
       function volcVoiceFields(p, editor) {
+        if (isVolcSeed3(p))
+          return '<p class="muted wide">填写控制台中具有使用权限的 3.0 音色 ID。</p>';
         const o = editor.options,
           v = editor.voice,
           catalog = preset(p),
@@ -3547,12 +3566,15 @@
           voices = savedModelVoices(p).map((v) => ({ ...v, index: p.voices.indexOf(v) })),
           account = isAccountClone(),
           listMode = ["preset", "account"].includes(category),
+          voiceVerifiedOn = (isVolcSeed3(p) ? preset(p).seed3 : preset(p)).voice_verified_on,
           hints = {
             account: "同步平台账号中已有的音色，勾选后保存到当前模型。",
-            preset: `按 ${p.model} 展示官方预设音色，可搜索名称或 ID 并分别收藏。${preset(p).voice_verified_on ? "目录核对：" + preset(p).voice_verified_on + "。" : ""}`,
+            preset: `按 ${p.model} 展示官方预设音色，可搜索名称或 ID 并分别收藏。${voiceVerifiedOn ? "目录核对：" + voiceVerifiedOn + "。" : ""}`,
             custom:
               isBreezeCloud(p)
                 ? "导入官网音色详情、音色克隆或声音设计返回的完整 voice_id；保存时核验当前账号访问权限。收藏名称与风格分别用于显示和合成表现，新声音通过音色克隆或声音设计创建。"
+                : isVolcSeed3(p)
+                ? "导入控制台中的 3.0 音色 ID，可分别设置名称、风格与语速。"
                 : p.kind === "volcengine"
                 ? "填写控制台提供的 speaker ID，也可使用控制台复刻的音色。"
                 : p.kind === "gpt_sovits"
@@ -3706,6 +3728,8 @@
           base = state.config.profiles.find((v) => v.id === p.id),
           id = p.model.trim();
         if (!id) throw Error("请填写模型 ID。");
+        if (isVolcSeed3(p, id) !== isVolcSeed3(p, editor.originalId))
+          throw Error("请在模型列表单独添加豆包语音 3.0，再选择对应的音色。");
         if (id !== editor.originalId && base.models.some((m) => m.id === id))
           throw Error("平台中已存在此模型 ID。");
         const routes = [
@@ -4502,7 +4526,7 @@
               "整体路由正在使用其中的音色，请先调整路由后再移出收藏。",
             );
           const others = p.voices.filter(
-            (v) => v.model && v.model !== picker.model,
+            (v) => v.model ? v.model !== picker.model : isVolcSeed3(p, picker.model),
           );
           const choices = picker.candidates
             .filter((v) => picker.selected.has(v.id))
@@ -4581,6 +4605,27 @@
       function volcSynthesisFields(p) {
         const o = p.options,
           resources = [...new Set([...preset(p).resources, o.resource_id])];
+        const pronunciation = `<div class="field wide"><label for="volc-pronunciation">发音词典（每行一条）</label>
+          <textarea id="volc-pronunciation" class="maibot-input input mono" data-option-lines="pronunciation_tone" rows="3"
+            placeholder="北京/(bei3)(jing1)">${h(o.pronunciation_tone.join("\n"))}</textarea></div>`;
+        if (isVolcSeed3(p)) {
+          const opus = p.response_format === "opus", pcm = p.response_format === "pcm",
+            rates = opus ? [48000] : [8000, 16000, 22050, 24000, 32000, 44100, 48000],
+            bitrates = [[0, "平台默认"], [64000, "64000 bps"]];
+          if (opus || o.sample_rate !== 8000) bitrates.push([160000, "160000 bps"]);
+          return `<p class="muted wide">使用豆包语音控制台的 API Key 和 3.0 音色。<a href="${h(preset(p).seed3.voice_docs)}" target="_blank" rel="noopener noreferrer">官方 3.0 音色列表</a></p>` +
+            selectField("options.sample_rate", "采样率（Hz）", o.sample_rate, rates.map((value) => [value, String(value)])) +
+            (pcm ? "" : selectField("options.volc_bit_rate", "MP3 / Opus 码率", o.volc_bit_rate, bitrates)) +
+            field("options.volc_loudness_rate", "音量调节（%）", o.volc_loudness_rate, "-50 到 100，0 为原始音量。", "number") +
+            field("options.volc_pitch", "音高偏移", o.volc_pitch, "-12 到 12，0 为默认。", "number") +
+            field("options.volc_language", "语种或方言代码", o.volc_language, "留空自动识别，例如 zh、en、ja 或 zh-CN-x-sichuan。") +
+            field("options.volc_silence_duration", "末尾静音（毫秒）", o.volc_silence_duration, "0–30000。", "number") +
+            toggleField("options.volc_text_normalization", "文本归一化", o.volc_text_normalization) +
+            toggleField("options.volc_dialect_boost", "根据语音指令增强方言", o.volc_dialect_boost) +
+            toggleField("options.enable_ssml", "将文本按 SSML 解析", o.enable_ssml, "请使用目标音色支持的 SSML 标签。") +
+            toggleField("options.latex_read", "解析 Markdown / LaTeX", o.latex_read) +
+            toggleField("options.aigc_watermark", "添加 AIGC 水印", o.aigc_watermark) + pronunciation;
+        }
         return selectField("options.auth_mode", "鉴权方式", o.auth_mode,
             [["api_key", "API Key"], ["access_token", "App ID + Access Token"]]) +
           field("options.app_id", "App ID", o.app_id, "Access Token 模式必填。") +
@@ -4608,9 +4653,7 @@
           toggleField("options.enable_ssml", "将文本按 SSML 解析", o.enable_ssml, "需音色支持；与 COT 分段标签、LaTeX 分别启用。") +
           toggleField("options.latex_read", "LaTeX 朗读", o.latex_read, "启用时自动设置平台要求的 Markdown 解析参数。") +
           toggleField("options.aigc_watermark", "添加 AIGC 水印", o.aigc_watermark) +
-          `<div class="field wide"><label for="volc-pronunciation">发音词典（每行一条）</label>
-            <textarea id="volc-pronunciation" class="maibot-input input mono" data-option-lines="pronunciation_tone" rows="3"
-              placeholder="北京/(bei3)(jing1)">${h(o.pronunciation_tone.join("\n"))}</textarea></div>`;
+          pronunciation;
       }
       function advancedForm(p) {
         const o = { ...defaults, ...p.options };
@@ -6217,7 +6260,7 @@
             parsed = Number(value);
           target[option] = parsed;
           if (["instructions", "voice"].includes(key)) refreshInstructionPreviews();
-          if (key === "voice" && isBreezeCloud(p)) {
+          if (key === "voice" && (isBreezeCloud(p) || isVolcSeed3(p))) {
             const previewVoice = $("#model-preview-voice-id");
             if (previewVoice) previewVoice.textContent = `试听 voice_id：${p.voice || "请先在音色与克隆中导入或创建音色"}`;
           }
@@ -6229,6 +6272,20 @@
           invalidateConnectionField(state.modelEditor.profile.id, key);
           if (key === "response_format" && state.modelEditor.profile.kind === "volcengine" && value === "opus")
             state.modelEditor.profile.options.sample_rate = 48000;
+          if (isVolcSeed3(p) && !state.voiceEditor && ["response_format", "options.sample_rate"].includes(key)) {
+            const o = p.options;
+            if (p.response_format === "pcm" || (p.response_format === "mp3" && o.sample_rate === 8000 && o.volc_bit_rate === 160000))
+              o.volc_bit_rate = 0;
+            const fields = document.querySelector(".model-options > div");
+            if (fields) {
+              const restoreFocus = document.activeElement === el && fields.contains(el);
+              state.formScope = "model-";
+              fields.innerHTML = modelOptionsForm(p);
+              state.formScope = "";
+              if (restoreFocus) fields.querySelector(`[data-field="${key}"]`)?.focus({preventScroll: true});
+            }
+            return;
+          }
           if (key === "response_format" && state.modelEditor.profile.kind === "minimax" && String(value).startsWith("pcmu_")) {
             state.modelEditor.profile.options.sample_rate = 8000;
             state.modelEditor.profile.options.minimax_channel = 1;

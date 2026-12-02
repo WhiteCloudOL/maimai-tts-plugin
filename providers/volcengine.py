@@ -1,6 +1,7 @@
 """火山引擎 V3 HTTP 单向流式协议。"""
 
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List
+from urllib.parse import quote
 from uuid import uuid4
 
 import asyncio
@@ -13,7 +14,9 @@ from ..domain.volcengine import (
     CLONE_RESOURCES,
     EXPRESSIVE_MODEL,
     RESERVED_SPEAKER,
+    SEED3_MODEL,
     cot_text,
+    seed3_base_url,
     supports_instructions,
     synthesis_model,
 )
@@ -172,6 +175,8 @@ class VolcengineProvider(Provider):
         return await normalize_audio(data, profile.model_copy(update={"response_format": "mp3"}))
 
     async def synthesize(self, profile: Profile, text: str) -> Audio:
+        if profile.model == SEED3_MODEL:
+            return await self.synthesize_seed3(profile, text)
         if profile.options.latex_read and profile.options.enable_ssml:
             raise TTSError("LaTeX 与 SSML 需要不同的 Markdown 解析参数，请分别启用")
         request_id = str(uuid4())
@@ -239,11 +244,67 @@ class VolcengineProvider(Provider):
             additions["disable_markdown_filter"] = False
         if additions:
             params["additions"] = json.dumps(additions, ensure_ascii=False)
+        return await self.stream_audio(
+            profile, self.url(profile), {"user": {"uid": "maimai-tts"}, "req_params": params},
+            headers, request_id, self._consume,
+        )
+
+    async def synthesize_seed3(self, profile: Profile, text: str) -> Audio:
+        options = profile.options
+        if not profile.voice:
+            raise TTSError("请为豆包语音 3.0 选择 3.0 音色")
+        if options.auth_mode != "api_key" or not profile.api_key:
+            raise TTSError("豆包语音 3.0 使用控制台 API Key 鉴权")
+        if options.enable_ssml and options.latex_read:
+            raise TTSError("SSML 与 Markdown / LaTeX 请分别启用")
+        if len(text) > 10000:
+            raise TTSError("豆包语音 3.0 单次合成最多 10000 字符")
+        request_id = str(uuid4())
+        voice = quote(profile.voice, safe="")
+        url = api_url(seed3_base_url(profile.base_url, profile.endpoint), self.api_prefix, f"text-to-speech/{voice}/streaming")
+        output_format = {
+            "format": "ogg_opus" if profile.response_format == "opus" else profile.response_format,
+            "sample_rate": options.sample_rate,
+        }
+        if options.volc_bit_rate:
+            output_format["bit_rate"] = options.volc_bit_rate
+        voice_settings: Dict[str, Any] = {
+            "speed": profile.speed,
+            "volume": 1 + options.volc_loudness_rate / 100,
+            "pitch": options.volc_pitch,
+        }
+        if profile.instructions:
+            voice_settings["instructions"] = [profile.instructions]
+            if options.volc_dialect_boost:
+                voice_settings["dialect_boost"] = True
+        payload = {
+            "ssml" if options.enable_ssml else "text": text,
+            "model_id": SEED3_MODEL,
+            "language_code": options.volc_language or "auto",
+            "output_format": output_format,
+            "voice_settings": voice_settings,
+            "text_normalization": options.volc_text_normalization,
+            "enable_markdown_filter": options.latex_read,
+            "silence_duration": options.volc_silence_duration,
+        }
+        if options.pronunciation_tone:
+            payload["pronunciation_dictionary"] = {"tone": options.pronunciation_tone}
+        if options.aigc_watermark:
+            payload["watermark"] = {"aigc_watermark": True}
+        return await self.stream_audio(
+            profile, url, payload, {"X-Api-Key": profile.api_key, "X-Request-Id": request_id},
+            request_id, self._consume_seed3,
+        )
+
+    async def stream_audio(
+        self, profile: Profile, url: str, payload: Dict[str, Any], headers: Dict[str, str],
+        request_id: str, consume: Callable[[bytes, bytearray], bool],
+    ) -> Audio:
         audio = bytearray()
         finished = False
         async with self.http.session.post(
-            self.url(profile),
-            json={"user": {"uid": "maimai-tts"}, "req_params": params},
+            url,
+            json=payload,
             headers=headers,
             proxy=self.http.proxy,
             allow_redirects=False,
@@ -259,13 +320,41 @@ class VolcengineProvider(Provider):
                     line, _, rest = pending.partition(b"\n")
                     pending = bytearray(rest)
                     if line.strip():
-                        finished = await asyncio.to_thread(self._consume, line, audio) or finished
+                        finished = await asyncio.to_thread(consume, line, audio) or finished
+                    if finished and profile.model == SEED3_MODEL:
+                        pending.clear()
+                        break
+                if finished and profile.model == SEED3_MODEL:
+                    break
             if pending.strip():
-                finished = await asyncio.to_thread(self._consume, pending, audio) or finished
-            request_id = response.headers.get("X-Tt-Logid", request_id)
+                finished = await asyncio.to_thread(consume, pending, audio) or finished
+            request_id = response.headers.get("X-Tt-Logid") or response.headers.get("X-Request-Id", request_id)
         if not finished:
             raise TTSError("火山引擎流未返回完成状态，拒绝发送不完整音频")
         return await normalize_audio(bytes(audio), profile, request_id)
+
+    def _consume_seed3(self, line: bytes, audio: bytearray) -> bool:
+        try:
+            item = json.loads(line)
+        except (ValueError, UnicodeError):
+            raise TTSError("豆包语音 3.0 返回了无效的 JSONL 事件") from None
+        if not isinstance(item, dict):
+            raise TTSError("豆包语音 3.0 音频事件应为 JSON 对象")
+        event = item.get("event")
+        if event == "error":
+            error = item.get("error")
+            if isinstance(error, dict):
+                raise TTSError(f"豆包语音 3.0 错误 {error.get('code', '')}：{str(error.get('message', ''))[:500]}")
+            raise TTSError("豆包语音 3.0 返回合成错误")
+        if event == "audio":
+            self._append_audio(item.get("audio"), audio)
+        return event == "final" and item.get("is_final") is True and item.get("reason") == "TTS_STREAM_FINAL_REASON_CLOSED"
+
+    def _append_audio(self, encoded: str, audio: bytearray) -> None:
+        chunk = decode_audio(encoded, self.http.limit)
+        if len(audio) + len(chunk) > self.http.limit:
+            raise TTSError("火山引擎音频超过大小上限")
+        audio.extend(chunk)
 
     def _consume(self, line: bytes, audio: bytearray) -> bool:
         if line.startswith((b"event:", b":", b"id:")):
@@ -279,8 +368,5 @@ class VolcengineProvider(Provider):
         if type(code) is not int or code not in (0, 20000000):
             raise TTSError(f"火山引擎错误 {code}：{str(item.get('message', ''))[:500]}")
         if item.get("data"):
-            chunk = decode_audio(item["data"], self.http.limit)
-            if len(audio) + len(chunk) > self.http.limit:
-                raise TTSError("火山引擎音频超过大小上限")
-            audio.extend(chunk)
+            self._append_audio(item["data"], audio)
         return code == 20000000

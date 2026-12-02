@@ -20,6 +20,7 @@ from ..domain.breeze_control import parse_breeze_text
 from ..domain.models import Features, Profile, TTSError, TTSOperationError
 from ..domain.prompts import prompt_template
 from ..domain.siliconflow import short_instruction_guidance
+from ..domain.volcengine import SEED3_MODEL
 from ..infrastructure.diagnostics import Diagnostics
 
 
@@ -47,7 +48,9 @@ class ProbabilityToneAdapter:
         tones = profile.tone.allowed or cap["tones"]
         # 只在同一轮内复用兼容决定；不同允许列表、自由指令能力、剩余长度和计数规则分别分类。
         # 不持久缓存 LLM 分类，避免模型/提示/语调配置变更后沿用旧决定。
-        xml_instructions = profile.kind == "volcengine" and profile.options.volc_instruction_mode == "cot"
+        xml_instructions = (
+            profile.kind == "volcengine" and profile.model != SEED3_MODEL and profile.options.volc_instruction_mode == "cot"
+        )
         events = (
             breeze_event_options(profile)
             if profile.kind == "breeze" and not parse_breeze_text(self.text).marked

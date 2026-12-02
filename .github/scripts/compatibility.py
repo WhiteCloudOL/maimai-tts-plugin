@@ -181,6 +181,7 @@ def check() -> Dict[str, Any]:
         manifest["changelog"],
         manifest["display"]["icon"]["value"],
         "assets/voice_presets.json",
+        "assets/volcengine_seed3_voices.json",
         "assets/breeze_audio_tags.json",
     ]
     pages = ui["pages"]

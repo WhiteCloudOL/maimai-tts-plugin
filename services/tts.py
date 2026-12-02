@@ -28,6 +28,7 @@ from ..infrastructure.cache import AsyncResultCache
 from ..infrastructure.breeze_audio import join_breeze_audio
 from ..domain.intonation import parse_tone_tag
 from ..domain.speech_text import strip_stage_directions
+from ..domain.volcengine import SEED3_MODEL
 from .intonation import (
     apply_tone, breeze_requests, clean_display_text, validate_requested_direction, validate_requested_tone,
 )
@@ -425,15 +426,16 @@ class TTSService:
     async def _request_synthesis(self, client: Provider, profile: Profile, text: str, *, tone: str = "") -> Audio:
         """记录实际平台调用；缓存命中在此边界外处理，每个 Breeze 区段分别记录。"""
         started = monotonic()
+        seed3 = profile.kind == "volcengine" and profile.model == SEED3_MODEL
         self.log.info(
             "TTS 平台请求", provider=profile.name, provider_id=profile.id, kind=profile.kind,
             model=profile.model, voice=profile.voice, text=self.store.redact_text(text, (profile.api_key,)),
             instructions=self.store.redact_text(profile.instructions, (profile.api_key,)),
             tone_mode=profile.tone.mode, tone=tone,
             native_emotion=profile.options.minimax_emotion if profile.kind in {"minimax", "bailian_minimax"}
-            else profile.options.volc_emotion if profile.kind == "volcengine" else "",
+            else profile.options.volc_emotion if profile.kind == "volcengine" and not seed3 else "",
             format=profile.response_format, speed=profile.speed, sample_rate=profile.options.sample_rate,
-            resource_id=profile.options.resource_id, seed=profile.options.seed,
+            resource_id="" if seed3 else profile.options.resource_id, seed=profile.options.seed,
         )
         try:
             audio = await client.synthesize(profile, text)
