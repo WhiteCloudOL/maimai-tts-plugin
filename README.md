@@ -45,7 +45,7 @@
 | **OpenAI** | 官方预设、自定义音色克隆 (需 consent ID)、指令风格控制 | `https://api.openai.com/v1` |
 | **阿里云 (千问/CosyVoice/MiniMax)** | Qwen-Audio / Qwen3 / CosyVoice / 百炼 MiniMax、克隆、声音设计 | `https://dashscope.aliyuncs.com/api/v1` |
 | **MiniMax 官方** | Speech 2.8/2.6/02/01、混合音色、录音复刻、声音设计、原生情感 | 国内: `https://api.minimax.cn/v1`<br>国际: `https://api.minimax.io/v1` |
-| **火山引擎 (豆包)** | 豆包语音 2.0/1.0、录音复刻、图文声音设计、固定/动态语调 (COT) | `https://openspeech.bytedance.com/api/v3` |
+| **火山引擎 (豆包)** | 豆包语音 3.0/2.0/1.0、固定与动态语调、2.0/1.0 音色管理 | 3.0：`https://voice.cn-beijing.volces.com/api/v3` · 2.0/1.0：`https://openspeech.bytedance.com/api/v3` |
 | **硅基流动** | CosyVoice2 / MOSS、账号音色、动态参考录音 | `https://api.siliconflow.cn/v1` |
 | **小米 MiMo** | 预设音色、本地/URL 音频克隆、文字声音设计 | `https://api.xiaomimimo.com/v1` |
 | **GPT-SoVITS** | API v2 接入、本地/服务端参考录音与文本引导 | `http://127.0.0.1:9880` |
@@ -243,11 +243,19 @@ WebUI「通用设置 → 命令与语音工具」的「启用插件聊天命令�
 </details>
 
 <details>
-<summary><b>2. 火山引擎（豆包语音 2.0 / 音色资源 ID 与模型版本对应）</b></summary>
+<summary><b>2. 火山引擎（豆包语音 3.0 / 2.0 / 1.0）</b></summary>
 
 <br>
 
-- **连接与鉴权**：BaseURL 填 `https://openspeech.bytedance.com/api/v3`。支持直接填写 **API Key**，或选择 **Access Token** 并配合填写 App ID。
+**豆包语音 3.0**
+
+1. 在火山引擎服务商填写豆包语音控制台的 **API Key**，在「选择预设或手动添加模型」勾选 `doubao-seed-tts-3.0`。模型默认使用 `https://voice.cn-beijing.volces.com/api/v3`。
+2. 在「音色与克隆」选择 3.0 预设，或导入控制台中的 3.0 账号音色 ID。团子 3.0 的 ID 为 `multi_female_tuanzi_v3_uranus_bigtts`。1.0／2.0 音色请继续搭配原版本模型。[官方 3.0 音色列表](https://docs.volcengine.com/docs/doubao-voice/voice-list-3-0-1?lang=zh)
+3. 在「模型设置」选择默认试听音色，并在「语音路由」指定聊天所用模型和音色。3.0 提供 MP3、PCM、Opus，支持预设语调、动态语调、LLM 语调自适应和整段风格指令。[3.0 HTTP 合成文档](https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-http-streaming?lang=zh)
+
+**豆包语音 2.0／1.0**
+
+- **连接与鉴权**：BaseURL 填 `https://openspeech.bytedance.com/api/v3`。支持 **API Key** 或 **App ID + Access Token**。
 - **核心概念（避免 `55000000 resource ID is mismatched` 报错）**：
   **合成资源 ID** 决定音色归属的产品计费包，**模型 ID** 决定合成效果版本，请按音色类型对应配置：
 

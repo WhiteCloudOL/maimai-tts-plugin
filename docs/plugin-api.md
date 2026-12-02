@@ -229,7 +229,7 @@ description = await self.call_tts(
 | 千问 | `language`、`optimize_instructions`；Qwen-Audio 模型提供采样率、语速、音量、音调、种子等参数 |
 | CosyVoice | `speed`、`sample_rate`、`volume`、`pitch`，以及对应模型和协议的种子、语言、SSML 与 Opus 码率 |
 | MiniMax / 百炼 MiniMax | `minimax_vol`、`minimax_pitch`、`minimax_emotion`、`minimax_channel`、`sample_rate`、音色混合和声音效果；MiniMax 原生接口还提供传输方式、返回方式与文本归一化 |
-| 火山引擎 | `resource_id`、`volc_loudness_rate`、`volc_pitch`、`volc_emotion`、`volc_instruction_mode` 等模型专属参数 |
+| 火山引擎 | 3.0 使用 `volc_language`、`volc_pitch`、`volc_loudness_rate`、`volc_text_normalization` 和 `volc_dialect_boost` 等参数。2.0／1.0 使用 `resource_id`、`volc_emotion`、`volc_instruction_mode` 等对应模型参数。 |
 | 硅基流动 | `speed`、`sample_rate`、`gain` |
 | Breeze | 在线模型的语速、音量、语言、引导强度和声音相似度；本地API 的引导强度、随机种子、声音来源、参考录音及 `breeze_cpp_*` 采样与分段参数 |
 | MiMo | `response_format`；表达通过风格控制设置 |
