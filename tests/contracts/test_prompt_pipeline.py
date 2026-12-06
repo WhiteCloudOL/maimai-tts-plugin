@@ -107,6 +107,8 @@ async def test_tool_labels_reach_platform_request_and_not_retained_text(serve, s
     assert sent[0].args[0] == [{"type": "text", "data": TEXT}]
     assert sent[1].args[0][0]["data"] == TEXT
     assert sent[1].args[0][0]["binary_data_base64"]
+    assert [call.kwargs["sync_to_maisaka_history"] for call in sent] == [True, False]
+    assert all(call.kwargs["storage_message"] and call.kwargs["processed_plain_text"] == TEXT for call in sent)
     if kind in {"minimax", "bailian_minimax"}:
         payload = calls[0]["input"] if kind == "bailian_minimax" else calls[0]
         assert payload["voice_setting"]["emotion"] == "happy"

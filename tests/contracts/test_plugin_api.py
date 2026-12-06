@@ -173,7 +173,10 @@ async def test_both_entries_support_both_output_modes(serve, service, entry, out
         assert ("send" in result["data"]) == (output == "send")
         assert bot.ctx.send.hybrid.await_count == (2 if output == "send" else 0)
         if output == "send":
-            assert bot.ctx.send.hybrid.await_args.args[0][0]["data"] == TEXT
+            sent = bot.ctx.send.hybrid.await_args_list
+            assert [call.args[0][0]["type"] for call in sent] == ["text", "voice"]
+            assert [call.kwargs["sync_to_maisaka_history"] for call in sent] == [True, False]
+            assert all(call.args[0][0]["data"] == TEXT and call.kwargs["storage_message"] for call in sent)
     finally:
         await api.close()
 

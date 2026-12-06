@@ -288,6 +288,7 @@ class MessagingMixin:
             synthesized = await self._synthesize_audio(text=text, voice=voice, speed=speed)
             display_text = synthesized.display_text if synthesized.display_text is not None else clean_display_text(text)
             segment = await asyncio.to_thread(voice_segment, synthesized, display_text)
+            send_text = include_text and bool(display_text)
             started = monotonic()
             self.service.log.info(
                 "发送语音开始",
@@ -297,13 +298,14 @@ class MessagingMixin:
                 include_text=include_text,
             )
             # QQ 的语音消息可能隐藏同条消息中的文字，按顺序单独投递并核对两次回执。
-            if include_text and display_text:
+            if send_text:
                 await self._send_tts_message(
                     [{"type": "text", "data": display_text}], stream_id, display_text,
                 )
                 if send_state is not None:
                     send_state.text_sent = True
-            await self._send_tts_message([segment], stream_id, display_text)
+            # 双发时文字已同步到 Maisaka；纯语音回复用语音段的正文同步。
+            await self._send_tts_message([segment], stream_id, display_text, sync_to_maisaka_history=not send_text)
             if send_state is not None:
                 send_state.voice_sent = True
             elapsed_ms = round((monotonic() - started) * 1000)
@@ -320,6 +322,7 @@ class MessagingMixin:
         *,
         storage_message: bool = True,
         show_log: bool = True,
+        sync_to_maisaka_history: bool = True,
     ) -> Dict[str, Any]:
         """单独发送文字或语音，失败时让调用方终止后续投递。"""
         kind = "语音" if any(segment["type"] == "voice" for segment in segments) else "文字"
@@ -331,8 +334,7 @@ class MessagingMixin:
                 storage_message=storage_message,
                 show_log=show_log,
                 return_details=True,
-                # 官方适配器无需依赖消息回流即可记录自身回复；分别记录文字与语音回执。
-                sync_to_maisaka_history=True,
+                sync_to_maisaka_history=sync_to_maisaka_history,
                 maisaka_source_kind="guided_reply",
             )
         except Exception as exc:

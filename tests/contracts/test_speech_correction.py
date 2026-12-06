@@ -201,6 +201,19 @@ async def test_audio_failure_after_text_delivery_keeps_single_text_receipt(serve
     assert result["success"] is False and result["sent"] is True and len(calls) == 1
     assert bot.ctx.send.hybrid.await_count == 2
     assert bot.ctx.send.hybrid.await_args_list[0].args[0] == [{"type": "text", "data": TEXT}]
+    assert [call.kwargs["sync_to_maisaka_history"] for call in bot.ctx.send.hybrid.await_args_list] == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_failed_text_delivery_retries_fallback_text_with_history_sync(serve, service):
+    bot, calls, _ = await setup_bot(serve, service, tool_keep_text=True)
+    bot.ctx.send.hybrid.side_effect = [{"sent": False}, {"sent": True}]
+    result = await bot.handle_tts_tool(TEXT, stream_id="test-stream")
+    assert result["success"] is False and result["sent"] is True and len(calls) == 1
+    assert bot.ctx.send.hybrid.await_count == 2
+    for call in bot.ctx.send.hybrid.await_args_list:
+        assert call.args[0] == [{"type": "text", "data": TEXT}]
+        assert call.kwargs["sync_to_maisaka_history"] is True
 
 
 @pytest.mark.asyncio

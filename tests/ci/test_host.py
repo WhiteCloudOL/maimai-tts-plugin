@@ -385,6 +385,37 @@ async def reply_runtime(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("keep_text", [True, False])
+async def test_direct_speech_tool_syncs_one_message_to_history(reply_runtime, monkeypatch, keep_text):
+    supervisor, endpoint, _, calls, audio = reply_runtime
+    config = await configure(supervisor, endpoint, probability=0)
+    config["feature"]["tool_keep_text"] = keep_text
+    await invoke_api(supervisor, "studio_save", payload=json.dumps(config), revision=config["revision"])
+    sender = capture_platform_delivery(supervisor, make_context(supervisor, monkeypatch), monkeypatch)
+    send_service = reply.send_service
+    sync_history = send_service._sync_sent_message_to_maisaka_history
+    store_message = send_service._store_sent_message
+
+    response = await supervisor.invoke_plugin(
+        "plugin.invoke_tool",
+        PLUGIN,
+        "mmtts_speak",
+        args={"text": TAGGED, "stream_id": STREAM},
+    )
+
+    assert not response.error and response.payload["result"]["success"], response.payload
+    assert len(calls) == 1
+    delivered = [call.args[0] for call in sender.await_args_list]
+    assert len(delivered) == (2 if keep_text else 1)
+    assert_reply(
+        [part for message in delivered for part in message.raw_message.components], audio=audio, text=keep_text
+    )
+    assert [call.args[0] for call in store_message.await_args_list] == delivered
+    assert all(message.processed_plain_text == BODY for message in delivered)
+    sync_history.assert_called_once_with(delivered[0], source_kind="guided_reply")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("probability", "keep_text", "fail", "supplement", "mode"),
     [

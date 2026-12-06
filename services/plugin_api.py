@@ -444,14 +444,15 @@ class PluginAPIService:
     async def send(self, audio: Audio, stream_id: str, keep_text: bool) -> Dict[str, Any]:
         self.require_enabled()
         display = audio.display_text or ""
+        send_text = keep_text and bool(display)
         self.tts.log.info("API 发送开始", stream_id=stream_id, audio_bytes=len(audio.data), keep_text=keep_text)
         segment = await asyncio.to_thread(voice_segment, audio, display)
         try:
             self.require_enabled()
-            if keep_text and display:
+            if send_text:
                 await self.sender([{"type": "text", "data": display}], stream_id, display)
                 self.require_enabled()
-            receipt = await self.sender([segment], stream_id, display)
+            receipt = await self.sender([segment], stream_id, display, sync_to_maisaka_history=not send_text)
         except TTSOperationError:
             raise
         except TTSError as exc:
