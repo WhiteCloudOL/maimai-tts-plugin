@@ -1,5 +1,11 @@
 # 更新日志
 
+## 2.2.10
+
+### 细节
+
+- 语音工具与插件 API：同时发送文字和语音时，由文字消息同步 Planner 实时上下文。纯语音回复仍同步朗读正文。([#15](https://github.com/WhiteCloudOL/maimai-tts-plugin/issues/15))
+
 ## 2.2.9
 
 ### 主要功能
