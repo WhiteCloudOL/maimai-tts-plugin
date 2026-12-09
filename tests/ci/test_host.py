@@ -187,16 +187,16 @@ async def send_case(
     else:
         monkeypatch.setattr(reply.send_service, "_send_to_target_with_message", sender)
     if supplement:
-        from src.maisaka.reply_supplement import ReplySupplement, ReplySupplementPlan
-
-        async def body():
-            return [None]
+        from src.maisaka.reply_supplement import ReplySupplementPlan, SupplementResources, resolve_supplement
 
         async def planner():
             plan = ReplySupplementPlan(
                 msg_id=None, attach_voice=mode, plugin_options=options, parts=[{"type": "reply"}]
             )
-            return ReplySupplement(plan, None, asyncio.create_task(body()), {})
+            resources = SupplementResources(
+                messages={}, pictures={}, allow_at=False, allow_quote=False, context_emojis={}, session_id=STREAM
+            )
+            return resolve_supplement(plan, resources, metadata={})
 
         result = await reply.execute_reply(
             context,
@@ -389,7 +389,7 @@ async def reply_runtime(tmp_path, monkeypatch):
 async def test_direct_speech_tool_syncs_one_message_to_history(reply_runtime, monkeypatch, keep_text):
     supervisor, endpoint, _, calls, audio = reply_runtime
     config = await configure(supervisor, endpoint, probability=0)
-    config["feature"]["tool_keep_text"] = keep_text
+    config["feature"].update(tool_use_replyer=False, tool_keep_text=keep_text)
     await invoke_api(supervisor, "studio_save", payload=json.dumps(config), revision=config["revision"])
     sender = capture_platform_delivery(supervisor, make_context(supervisor, monkeypatch), monkeypatch)
     send_service = reply.send_service
