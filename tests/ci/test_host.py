@@ -20,6 +20,7 @@ import pytest_asyncio
 
 from src.common.data_models.message_component_data_model import TextComponent, VoiceComponent
 from src.chat.message_receive.message import SessionMessage
+from src.common.data_models.llm_service_data_models import LLMResponseResult, LLMServiceResult
 from src.common.data_models.mai_message_data_model import MessageInfo, UserInfo
 from src.common.data_models.reply_generation_data_models import LLMCompletionResult, ReplyGenerationResult
 from src.core.tooling import ToolAvailabilityContext, ToolInvocation
@@ -29,7 +30,6 @@ from src.maisaka.chat_loop_service import register_maisaka_hook_specs
 from src.plugin_runtime import integration
 from src.plugin_runtime.capabilities.components import RuntimeComponentCapabilityMixin
 from src.plugin_runtime.capabilities.core import RuntimeCoreCapabilityMixin
-from src.plugin_runtime.host.hook_spec_registry import HookSpecRegistry
 from src.plugin_runtime.host.supervisor import PluginRunnerSupervisor
 from src.services.send_service import register_send_service_hook_specs
 
@@ -64,10 +64,31 @@ def register_command_capabilities(supervisor: PluginRunnerSupervisor) -> Runtime
     return runtime
 
 
+def create_runtime(package: Path, monkeypatch: pytest.MonkeyPatch) -> PluginRunnerSupervisor:
+    runtime = integration.PluginRuntimeManager()
+    hooks = runtime._hook_spec_registry
+    register_maisaka_hook_specs(hooks)
+    register_send_service_hook_specs(hooks)
+    supervisor = PluginRunnerSupervisor(plugin_dirs=[package.parent], hook_spec_registry=hooks)
+    runtime._third_party_supervisor = supervisor
+    register_command_capabilities(supervisor)
+    monkeypatch.setattr(integration, "get_plugin_runtime_manager", lambda: runtime)
+    return supervisor
+
+
 async def configure(supervisor: PluginRunnerSupervisor, endpoint: str, probability: float) -> Dict[str, Any]:
     snapshot = await invoke_api(supervisor, "studio_state")
     config = snapshot["config"]
-    config["feature"].update(probability_enabled=True, probability=probability, delivery_format="source")
+    config["feature"].update(
+        probability_enabled=True,
+        probability=probability,
+        delivery_format="source",
+        tool_use_replyer=False,
+        tool_keep_text=False,
+        probability_keep_text=False,
+        probability_tone_enabled=False,
+        api_enabled=True,
+    )
     config["profiles"] = [
         {
             "id": "ci",
@@ -85,14 +106,15 @@ async def configure(supervisor: PluginRunnerSupervisor, endpoint: str, probabili
     return await invoke_api(supervisor, "studio_save", payload=json.dumps(config), revision=config["revision"])
 
 
-async def planner_options(supervisor: PluginRunnerSupervisor, context: ToolAvailabilityContext) -> Dict[str, Any]:
+async def planner_options(context: ToolAvailabilityContext) -> Dict[str, Any]:
     spec = reply.get_tool_spec(context)
     tool = {"type": "function", "function": {"name": "reply", "parameters": spec.parameters_schema}}
     common = dict(
         session_id=STREAM, item_schema_version=1, selected_history_count=0, built_message_count=0, selection_reason="ci"
     )
-    await supervisor.invoke_hook("maisaka.planner.before_request", items=[], tool_definitions=[tool], **common)
-    result = await supervisor.invoke_hook(
+    runtime = integration.get_plugin_runtime_manager()
+    await runtime.invoke_hook("maisaka.planner.before_request", items=[], tool_definitions=[tool], **common)
+    result = await runtime.invoke_hook(
         "maisaka.planner.after_response",
         output_items=[{"item_type": "FunctionCallItem", "tool_call": {"func_name": "reply", "args": {}}}],
         prompt_tokens=0,
@@ -105,7 +127,7 @@ async def planner_options(supervisor: PluginRunnerSupervisor, context: ToolAvail
     return options
 
 
-def make_context(supervisor: PluginRunnerSupervisor, monkeypatch: pytest.MonkeyPatch) -> BuiltinToolRuntimeContext:
+def make_context(monkeypatch: pytest.MonkeyPatch) -> BuiltinToolRuntimeContext:
     stream = SimpleNamespace(platform="qq", account_id="bot", user_id="sender", group_id="", is_group_session=False)
     target = SimpleNamespace(
         message_id="source",
@@ -124,7 +146,7 @@ def make_context(supervisor: PluginRunnerSupervisor, monkeypatch: pytest.MonkeyP
         find_source_message_by_id=Mock(return_value=target),
     )
     context = BuiltinToolRuntimeContext(engine=None, runtime=runtime)
-    monkeypatch.setattr(context, "get_runtime_manager", lambda: supervisor)
+    monkeypatch.setattr(context, "get_runtime_manager", integration.get_plugin_runtime_manager)
     monkeypatch.setattr(reply, "is_bot_self", lambda *_: False)
     if hasattr(reply, "execute_reply"):
         monkeypatch.setattr(reply, "get_bot_account", lambda *_: "bot")
@@ -167,7 +189,7 @@ async def send_case(
 ) -> List[Any]:
     async def generate(**kwargs):
         args = kwargs["reply_tool_args"]
-        prompt = await supervisor.invoke_hook(
+        prompt = await context.get_runtime_manager().invoke_hook(
             "maisaka.replyer.before_request",
             session_id=STREAM,
             reply_tool_args=args,
@@ -181,7 +203,7 @@ async def send_case(
 
     fake_replyer = SimpleNamespace(generate_reply_with_context=generate)
     monkeypatch.setattr(reply.replyer_manager, "get_replyer", lambda **_: fake_replyer)
-    sender = AsyncMock(return_value=SimpleNamespace(message_id="sent"))
+    sender = AsyncMock(return_value=SimpleNamespace(message_id="sent", post_delivery_errors=()))
     if platform_delivery:
         sender = capture_platform_delivery(supervisor, context, monkeypatch)
     else:
@@ -228,7 +250,7 @@ def capture_platform_delivery(supervisor, context, monkeypatch):
     monkeypatch.setattr(service._chat_manager, "get_session_by_session_id", lambda _: stream)
     monkeypatch.setattr(service._chat_manager, "get_session_name", lambda _: "CI")
     monkeypatch.setattr(service, "get_bot_account", lambda *_: "bot")
-    monkeypatch.setattr(service, "_get_runtime_manager", lambda: supervisor)
+    monkeypatch.setattr(service, "_get_runtime_manager", integration.get_plugin_runtime_manager)
     monkeypatch.setattr(service, "_store_sent_message", AsyncMock())
     monkeypatch.setattr(service, "_notify_memory_automation_on_message_sent", AsyncMock())
     monkeypatch.setattr(service, "_sync_sent_message_to_maisaka_history", Mock())
@@ -242,6 +264,7 @@ def capture_platform_delivery(supervisor, context, monkeypatch):
         send_message=sender,
         ensure_send_pipeline_ready=AsyncMock(),
         build_route_key_from_message=lambda _: None,
+        resolve_outbound_route_key=lambda _: None,
     )
     monkeypatch.setattr(service, "get_platform_io_manager", lambda: platform)
     return sender
@@ -294,12 +317,7 @@ async def test_archive_lifecycle_and_reply_delivery(tmp_path, monkeypatch):
     await web.TCPSite(web_runner, "127.0.0.1", 0).start()
     endpoint = f"http://127.0.0.1:{web_runner.addresses[0][1]}"
 
-    hooks = HookSpecRegistry()
-    register_maisaka_hook_specs(hooks)
-    register_send_service_hook_specs(hooks)
-    supervisor = PluginRunnerSupervisor(plugin_dirs=[package.parent], hook_spec_registry=hooks)
-    register_command_capabilities(supervisor)
-    monkeypatch.setattr(integration, "get_plugin_runtime_manager", lambda: SimpleNamespace(supervisors=[supervisor]))
+    supervisor = create_runtime(package, monkeypatch)
     try:
         await asyncio.wait_for(supervisor.start(), timeout=90)
         assert supervisor.get_loaded_plugin_versions().get(PLUGIN) == manifest["version"], (
@@ -309,9 +327,9 @@ async def test_archive_lifecycle_and_reply_delivery(tmp_path, monkeypatch):
         assert await supervisor.reload_plugin(PLUGIN)
         assert (await invoke_api(supervisor, "studio_state"))["config"]["revision"] == saved["revision"]
 
-        context = make_context(supervisor, monkeypatch)
+        context = make_context(monkeypatch)
         availability = ToolAvailabilityContext(session_id=STREAM, stream_id=STREAM, platform="qq", is_group_chat=False)
-        options = await planner_options(supervisor, availability)
+        options = await planner_options(availability)
         assert_reply(await send_case(supervisor, context, monkeypatch, options), audio=audio)
         assert calls[-1]["input"] == BODY and calls[-1]["instructions"]
         assert await supervisor.reload_plugin(PLUGIN)
@@ -368,12 +386,7 @@ async def reply_runtime(tmp_path, monkeypatch):
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", 0).start()
-    hook_registry = HookSpecRegistry()
-    register_maisaka_hook_specs(hook_registry)
-    register_send_service_hook_specs(hook_registry)
-    supervisor = PluginRunnerSupervisor(plugin_dirs=[package.parent], hook_spec_registry=hook_registry)
-    register_command_capabilities(supervisor)
-    monkeypatch.setattr(integration, "get_plugin_runtime_manager", lambda: SimpleNamespace(supervisors=[supervisor]))
+    supervisor = create_runtime(package, monkeypatch)
 
     try:
         await asyncio.wait_for(supervisor.start(), timeout=90)
@@ -391,7 +404,7 @@ async def test_direct_speech_tool_syncs_one_message_to_history(reply_runtime, mo
     config = await configure(supervisor, endpoint, probability=0)
     config["feature"].update(tool_use_replyer=False, tool_keep_text=keep_text)
     await invoke_api(supervisor, "studio_save", payload=json.dumps(config), revision=config["revision"])
-    sender = capture_platform_delivery(supervisor, make_context(supervisor, monkeypatch), monkeypatch)
+    sender = capture_platform_delivery(supervisor, make_context(monkeypatch), monkeypatch)
     send_service = reply.send_service
     sync_history = send_service._sync_sent_message_to_maisaka_history
     store_message = send_service._store_sent_message
@@ -413,6 +426,42 @@ async def test_direct_speech_tool_syncs_one_message_to_history(reply_runtime, mo
     assert [call.args[0] for call in store_message.await_args_list] == delivered
     assert all(message.processed_plain_text == BODY for message in delivered)
     sync_history.assert_called_once_with(delivered[0], source_kind="guided_reply")
+
+
+@pytest.mark.asyncio
+async def test_llm_task_and_tone_repair_through_host_capability(reply_runtime, monkeypatch):
+    from src.services import llm_service
+
+    supervisor, endpoint, _, calls, _ = reply_runtime
+    config = await configure(supervisor, endpoint, probability=1)
+    config["feature"].update(probability_tone_enabled=True, probability_tone_task="replyer", probability_tone_retries=1)
+    await invoke_api(supervisor, "studio_save", payload=json.dumps(config), revision=config["revision"])
+    capability = RuntimeCoreCapabilityMixin()
+    supervisor.capability_service.register_capability("llm.generate", capability._cap_llm_generate)
+    supervisor.capability_service.register_capability(
+        "llm.get_available_models", capability._cap_llm_get_available_models
+    )
+    monkeypatch.setattr(llm_service, "get_available_models", lambda: {"utils": {}, "replyer": {}})
+    responses = ["invalid JSON", json.dumps({"tone": "happy"})]
+    generate = AsyncMock(
+        side_effect=[
+            LLMServiceResult.from_response_result(LLMResponseResult.from_portable_output(response=value))
+            for value in responses
+        ]
+    )
+    monkeypatch.setattr(llm_service, "generate", generate)
+
+    tasks = await invoke_api(supervisor, "studio_llm_tasks")
+    assert set(tasks["tasks"]) == {"utils", "replyer"}
+    result = await invoke_api(supervisor, "tts_simple", text=BODY, style_hint="开心")
+    assert result["ok"], result
+    assert result["data"]["audio"]["control"]["llm_used"]
+    assert len(calls) == 1 and calls[0]["input"] == BODY and "开心" in calls[0]["instructions"]
+    first, retry = [call.args[0] for call in generate.await_args_list]
+    assert first.task_name == retry.task_name == "replyer"
+    assert first.model_name is None and retry.model_name is None
+    assert retry.prompt[: len(first.prompt)] == first.prompt
+    assert retry.prompt[len(first.prompt)]["content"] == responses[0]
 
 
 @pytest.mark.asyncio
@@ -443,7 +492,7 @@ async def test_explicit_reply_delivery(reply_runtime, monkeypatch, probability, 
     )
     await invoke_api(supervisor, "studio_save", payload=json.dumps(config), revision=config["revision"])
     options = {EXPLICIT: {}, **({EXTENSION: {}} if probability else {})}
-    context = make_context(supervisor, monkeypatch)
+    context = make_context(monkeypatch)
     if mode:
         from src.maisaka.builtin_tool import reply_voice
 
@@ -496,9 +545,9 @@ async def test_overlapping_replies_keep_their_own_delivery_policy(reply_runtime,
         probability_tone_enabled=False,
     )
     await invoke_api(supervisor, "studio_save", payload=json.dumps(config), revision=config["revision"])
-    context = make_context(supervisor, monkeypatch)
+    context = make_context(monkeypatch)
     availability = ToolAvailabilityContext(session_id=STREAM, stream_id=STREAM, platform="qq", is_group_chat=False)
-    probability_options = await planner_options(supervisor, availability)
+    probability_options = await planner_options(availability)
 
     async def generate(**_):
         return True, ReplyGenerationResult(success=True, completion=LLMCompletionResult(response_text=BODY))
