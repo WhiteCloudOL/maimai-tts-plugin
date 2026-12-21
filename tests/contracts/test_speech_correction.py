@@ -205,6 +205,21 @@ async def test_audio_failure_after_text_delivery_keeps_single_text_receipt(serve
 
 
 @pytest.mark.asyncio
+async def test_post_delivery_errors_preserve_success_and_log_failed_steps(serve, service):
+    bot, calls, _ = await setup_bot(serve, service, tool_keep_text=True)
+    bot.ctx.send.hybrid.side_effect = [
+        {"sent": True, "message_id": "text", "post_delivery_errors": ["storage"]},
+        {"sent": True, "message_id": "voice", "post_delivery_errors": ["after_send"]},
+    ]
+    result = await bot.handle_tts_tool(TEXT, stream_id="test-stream")
+    assert result["success"] and result["sent"] and result["stop_after_execution"]
+    assert len(calls) == 1 and bot.ctx.send.hybrid.await_count == 2
+    warnings = [call.args for call in service.log.logger.log.call_args_list if call.args[0] == logging.WARNING]
+    assert any("storage" in args[-1] for args in warnings)
+    assert any("after_send" in args[-1] for args in warnings)
+
+
+@pytest.mark.asyncio
 async def test_failed_text_delivery_retries_fallback_text_with_history_sync(serve, service):
     bot, calls, _ = await setup_bot(serve, service, tool_keep_text=True)
     bot.ctx.send.hybrid.side_effect = [{"sent": False}, {"sent": True}]

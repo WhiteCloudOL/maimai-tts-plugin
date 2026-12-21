@@ -344,6 +344,11 @@ class MessagingMixin:
         if not success:
             self.service.log.error(f"发送{kind}失败", stream_id=stream_id)
             raise TTSError(f"{kind}发送到聊天流失败")
+        if isinstance(sent, dict) and sent.get("post_delivery_errors"):
+            self.service.log.warning(
+                f"{kind}已送达，宿主后续处理失败", stream_id=stream_id,
+                message_id=sent.get("message_id"), steps=", ".join(sent["post_delivery_errors"]),
+            )
         return {"sent": True, "message_id": sent.get("message_id") if isinstance(sent, dict) else None}
 
     async def _synthesize_audio(
